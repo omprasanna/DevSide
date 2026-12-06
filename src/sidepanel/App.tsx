@@ -2,10 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Moon, Sun, Command, Shield } from 'lucide-react';
 import type { ToolId } from '../utils/detect';
 import type { PendingContextAction } from '../extension/types';
-import { getExtensionApi, isExtensionContext, requestAllUrlsPermissionSync, storageGet, storageRemove } from '../extension/browserApi';
+import {
+  getExtensionApi,
+  isExtensionContext,
+  requestAllUrlsPermissionSync,
+  storageGet,
+  storageRemove,
+} from '../extension/browserApi';
 import { startElementInspection } from '../extension/inspection';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { ToolNav, TOOLS } from '../components/ToolNav';
+import { ToolNav, TOOLS, SHORTCUT_TOOLS } from '../components/ToolNav';
 import { CommandPalette } from '../components/CommandPalette';
 import { Toast, type ToastState } from '../components/Toast';
 import { JsonTool } from '../tools/JsonTool';
@@ -17,6 +23,13 @@ import { TimestampTool, type TimestampState } from '../tools/TimestampTool';
 import { UrlTool } from '../tools/UrlTool';
 import { GeneratorsTool } from '../tools/GeneratorsTool';
 import { DiffTool, type DiffState } from '../tools/DiffTool';
+import { ScreenshotTool } from '../tools/ScreenshotTool';
+import { AuditTool } from '../tools/AuditTool';
+import { ApiTesterTool } from '../tools/ApiTesterTool';
+import { StorageTool } from '../tools/StorageTool';
+import { LayoutTool } from '../tools/LayoutTool';
+import { MetaPreviewTool } from '../tools/MetaPreviewTool';
+import { ScratchpadTool } from '../tools/ScratchpadTool';
 import { normalizeHex } from '../utils/color';
 
 const DEFAULT_REGEX: RegexState = {
@@ -56,6 +69,14 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspectTrigger, setInspectTrigger] = useState(0);
+  const [shotTrigger, setShotTrigger] = useState<{ mode: 'visible' | 'fullpage' | null; nonce: number }>({
+    mode: null,
+    nonce: 0,
+  });
+  const [auditTrigger, setAuditTrigger] = useState(0);
+  const [outlineTrigger, setOutlineTrigger] = useState(0);
+  const [externalCurl, setExternalCurl] = useState<string | null>(null);
+
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -120,6 +141,9 @@ export function App() {
 
       if (action.input) {
         switch (action.tool) {
+          case 'api':
+            setExternalCurl(action.input);
+            break;
           case 'json':
             setJsonInput(action.input);
             break;
@@ -157,7 +181,6 @@ export function App() {
   );
 
   useEffect(() => {
-    // Check if an action arrived right before the panel mounted
     void (async () => {
       const pending = await storageGet<PendingContextAction | null>('pendingContextAction', null);
       if (pending) {
@@ -166,7 +189,6 @@ export function App() {
       }
     })();
 
-    // Listen for live context menu triggers while the panel is already open
     const api = getExtensionApi();
     if (!api?.storage?.onChanged) return;
     const onChanged = (
@@ -194,9 +216,9 @@ export function App() {
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         const idx = Number(e.key) - 1;
-        if (idx >= 0 && idx < TOOLS.length) {
+        if (idx >= 0 && idx < SHORTCUT_TOOLS.length) {
           e.preventDefault();
-          setActiveTool(TOOLS[idx].id);
+          setActiveTool(SHORTCUT_TOOLS[idx]);
         }
       }
     };
@@ -204,35 +226,49 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setActiveTool]);
 
-  // One-shot external inspect signal; the color tool clears it after handling.
   const consumeInspectTrigger = useCallback(() => setInspectTrigger(0), []);
+  const consumeShotTrigger = useCallback(() => setShotTrigger({ mode: null, nonce: 0 }), []);
+  const consumeAuditTrigger = useCallback(() => setAuditTrigger(0), []);
+  const consumeOutlineTrigger = useCallback(() => setOutlineTrigger(0), []);
+  const consumeExternalCurl = useCallback(() => setExternalCurl(null), []);
 
   const currentMeta = TOOLS.find((t) => t.id === activeTool) ?? TOOLS[0];
 
-  // "Inspect Page Element" from the command palette performs the same start
-  // flow as the inspector's own button instead of only switching tools.
   const handleTriggerInspect = () => {
     setActiveTool('color');
-
     if (!isExtensionContext()) {
       showToast('Page inspection requires running inside the browser extension.', 'error');
       return;
     }
-
-    // Request optional host permission synchronously so the user gesture is kept.
     const permission = requestAllUrlsPermissionSync();
-
     void (async () => {
       const result = await startElementInspection(permission);
       if (!result.ok) {
         showToast(result.error, 'error');
         return;
       }
-      // content.js is now injected; tell the color tool to reflect active inspect mode.
       setInspectTrigger((n) => n + 1);
       showToast('Hover over the page and click an element to inspect', 'info');
     })();
   };
+
+  const handleOpenInJson = useCallback(
+    (jsonText: string) => {
+      setJsonInput(jsonText);
+      setActiveTool('json');
+      showToast('Opened payload in JSON Formatter', 'info');
+    },
+    [setJsonInput, setActiveTool, showToast],
+  );
+
+  const handleOpenInJwt = useCallback(
+    (token: string) => {
+      setJwtInput(token);
+      setActiveTool('jwt');
+      showToast('Opened token in JWT Decoder', 'info');
+    },
+    [setJwtInput, setActiveTool, showToast],
+  );
 
   return (
     <div className="devside-shell flex h-screen w-full flex-col overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -275,7 +311,7 @@ export function App() {
         </div>
       </header>
 
-      {/* Adaptive Top Tab Grid (Container Query powered) */}
+      {/* Categorized 2-Row Nav */}
       <ToolNav activeTool={activeTool} onSelect={setActiveTool} />
 
       {/* Main Tool Workspace */}
@@ -289,6 +325,22 @@ export function App() {
         {activeTool === 'regex' && (
           <RegexTool state={regexState} onChange={setRegexState} onToast={showToast} />
         )}
+        {activeTool === 'diff' && <DiffTool state={diffState} onChange={setDiffState} />}
+        {activeTool === 'api' && (
+          <ApiTesterTool
+            externalCurlText={externalCurl}
+            onConsumeExternalCurl={consumeExternalCurl}
+            onOpenInJson={handleOpenInJson}
+            onOpenInJwt={handleOpenInJwt}
+            onToast={showToast}
+          />
+        )}
+        {activeTool === 'storage' && (
+          <StorageTool onOpenInJson={handleOpenInJson} onToast={showToast} />
+        )}
+        {activeTool === 'url' && (
+          <UrlTool value={urlInput} onChange={setUrlInput} onToast={showToast} />
+        )}
         {activeTool === 'color' && (
           <ColorInspectorTool
             colorHex={colorHex}
@@ -299,25 +351,44 @@ export function App() {
             onToast={showToast}
           />
         )}
+        {activeTool === 'screenshot' && (
+          <ScreenshotTool
+            externalModeTrigger={shotTrigger}
+            onConsumeExternalTrigger={consumeShotTrigger}
+            onToast={showToast}
+          />
+        )}
+        {activeTool === 'audit' && (
+          <AuditTool
+            externalRunNonce={auditTrigger}
+            onConsumeExternalRun={consumeAuditTrigger}
+            onToast={showToast}
+          />
+        )}
+        {activeTool === 'layout' && (
+          <LayoutTool
+            externalOutlineToggleNonce={outlineTrigger}
+            onConsumeExternalToggle={consumeOutlineTrigger}
+            onToast={showToast}
+          />
+        )}
+        {activeTool === 'meta' && <MetaPreviewTool onToast={showToast} />}
         {activeTool === 'encoders' && (
           <EncodersTool input={encoderInput} onChange={setEncoderInput} onToast={showToast} />
         )}
         {activeTool === 'timestamp' && (
           <TimestampTool state={timeState} onChange={setTimeState} onToast={showToast} />
         )}
-        {activeTool === 'url' && (
-          <UrlTool value={urlInput} onChange={setUrlInput} onToast={showToast} />
-        )}
         {activeTool === 'generators' && <GeneratorsTool onToast={showToast} />}
-        {activeTool === 'diff' && <DiffTool state={diffState} onChange={setDiffState} />}
+        {activeTool === 'notes' && <ScratchpadTool onToast={showToast} />}
       </main>
 
       {/* Minimal Privacy Footer */}
       <footer className="flex shrink-0 items-center justify-between border-t border-slate-200 bg-white px-2.5 py-1 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
         <span className="inline-flex items-center gap-1">
-          <Shield className="h-3 w-3 text-emerald-500" /> 100% Offline · Zero Telemetry
+          <Shield className="h-3 w-3 text-emerald-500" /> Local-First · Zero Telemetry
         </span>
-        <span className="font-mono">Alt+1–9</span>
+        <span className="font-mono">Ctrl+K · Alt+1–9</span>
       </footer>
 
       <CommandPalette
@@ -327,6 +398,22 @@ export function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onTriggerInspect={handleTriggerInspect}
+        onTriggerVisibleShot={() => {
+          setActiveTool('screenshot');
+          setShotTrigger({ mode: 'visible', nonce: Date.now() });
+        }}
+        onTriggerFullPageShot={() => {
+          setActiveTool('screenshot');
+          setShotTrigger({ mode: 'fullpage', nonce: Date.now() });
+        }}
+        onTriggerAudit={() => {
+          setActiveTool('audit');
+          setAuditTrigger((n) => n + 1);
+        }}
+        onTriggerOutlines={() => {
+          setActiveTool('layout');
+          setOutlineTrigger((n) => n + 1);
+        }}
       />
 
       <Toast toast={toast} />

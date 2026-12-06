@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Sun, Moon, Crosshair, X } from 'lucide-react';
+import {
+  Search,
+  Sun,
+  Moon,
+  Crosshair,
+  Camera,
+  Maximize2,
+  Gauge,
+  Grid,
+  X,
+} from 'lucide-react';
 import { TOOLS } from './ToolNav';
 import type { ToolId } from '../utils/detect';
 
@@ -10,6 +20,10 @@ interface CommandPaletteProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onTriggerInspect: () => void;
+  onTriggerVisibleShot: () => void;
+  onTriggerFullPageShot: () => void;
+  onTriggerAudit: () => void;
+  onTriggerOutlines: () => void;
 }
 
 interface PaletteItem {
@@ -18,7 +32,7 @@ interface PaletteItem {
   hint: string;
   keywords: string;
   run: () => void;
-  icon: 'tool' | 'theme' | 'inspect';
+  icon: 'tool' | 'theme' | 'inspect' | 'shot-visible' | 'shot-full' | 'audit' | 'outlines';
   toolId?: ToolId;
 }
 
@@ -29,6 +43,10 @@ export function CommandPalette({
   theme,
   onToggleTheme,
   onTriggerInspect,
+  onTriggerVisibleShot,
+  onTriggerFullPageShot,
+  onTriggerAudit,
+  onTriggerOutlines,
 }: CommandPaletteProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -39,23 +57,55 @@ export function CommandPalette({
     const toolItems: PaletteItem[] = TOOLS.map((t) => ({
       id: `tool-${t.id}`,
       label: t.title,
-      hint: t.shortcut,
-      keywords: `${t.title} ${t.shortLabel} ${t.keywords}`,
+      hint: t.shortcut ?? t.category,
+      keywords: `${t.title} ${t.shortLabel} ${t.category} ${t.keywords}`,
       icon: 'tool',
       toolId: t.id,
       run: () => onSelectTool(t.id),
     }));
 
     return [
-      ...toolItems,
+      {
+        id: 'action-fullshot',
+        label: 'Capture Full-Page Screenshot',
+        hint: 'Action',
+        keywords: 'screenshot full page capture scroll stitch save',
+        icon: 'shot-full',
+        run: onTriggerFullPageShot,
+      },
+      {
+        id: 'action-visibleshot',
+        label: 'Capture Visible Screenshot',
+        hint: 'Action',
+        keywords: 'screenshot visible screen capture png',
+        icon: 'shot-visible',
+        run: onTriggerVisibleShot,
+      },
+      {
+        id: 'action-audit',
+        label: 'Run Lighthouse Page Audit',
+        hint: 'Action',
+        keywords: 'lighthouse audit performance accessibility seo score',
+        icon: 'audit',
+        run: onTriggerAudit,
+      },
       {
         id: 'action-inspect',
         label: 'Inspect Page Element',
-        hint: 'Color & Font',
+        hint: 'Action',
         keywords: 'inspect element dom css font color page hover',
         icon: 'inspect',
         run: onTriggerInspect,
       },
+      {
+        id: 'action-outlines',
+        label: 'Toggle CSS Layout Outlines',
+        hint: 'Action',
+        keywords: 'css outlines pesticide layout debug boxes',
+        icon: 'outlines',
+        run: onTriggerOutlines,
+      },
+      ...toolItems,
       {
         id: 'action-theme',
         label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
@@ -65,7 +115,16 @@ export function CommandPalette({
         run: onToggleTheme,
       },
     ];
-  }, [onSelectTool, onToggleTheme, onTriggerInspect, theme]);
+  }, [
+    onSelectTool,
+    onToggleTheme,
+    onTriggerInspect,
+    onTriggerVisibleShot,
+    onTriggerFullPageShot,
+    onTriggerAudit,
+    onTriggerOutlines,
+    theme,
+  ]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -80,7 +139,6 @@ export function CommandPalette({
     setSelectedIndex(0);
   }, [query, open]);
 
-  // Open/close native <dialog> via showModal() + light-dismiss fallback when closedby is unsupported
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -104,7 +162,6 @@ export function CommandPalette({
     };
     dialog.addEventListener('close', handleClose);
 
-    // Progressive fallback for browsers without native <dialog closedby="any">
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
@@ -169,7 +226,7 @@ export function CommandPalette({
                 executeItem(filtered[selectedIndex]);
               }
             }}
-            placeholder="Jump to tool or action…"
+            placeholder="Jump to any of 16 tools or actions…"
             className="w-full min-w-0 bg-transparent text-xs text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100"
           />
           <button
@@ -182,7 +239,7 @@ export function CommandPalette({
           </button>
         </div>
 
-        <ul className="dev-scroll max-h-64 overflow-y-auto p-1.5">
+        <ul className="dev-scroll max-h-72 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <li className="px-3 py-6 text-center text-xs text-slate-500">No matching commands</li>
           ) : (
@@ -207,6 +264,14 @@ export function CommandPalette({
                         <ToolIcon className="h-3.5 w-3.5 shrink-0" />
                       ) : item.icon === 'inspect' ? (
                         <Crosshair className="h-3.5 w-3.5 shrink-0" />
+                      ) : item.icon === 'shot-full' ? (
+                        <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                      ) : item.icon === 'shot-visible' ? (
+                        <Camera className="h-3.5 w-3.5 shrink-0" />
+                      ) : item.icon === 'audit' ? (
+                        <Gauge className="h-3.5 w-3.5 shrink-0" />
+                      ) : item.icon === 'outlines' ? (
+                        <Grid className="h-3.5 w-3.5 shrink-0" />
                       ) : theme === 'dark' ? (
                         <Sun className="h-3.5 w-3.5 shrink-0" />
                       ) : (
@@ -215,7 +280,7 @@ export function CommandPalette({
                       <span className="truncate font-medium">{item.label}</span>
                     </span>
                     <kbd
-                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
                         active
                           ? 'bg-white/20 text-white dark:bg-cyan-500/30 dark:text-cyan-100'
                           : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'

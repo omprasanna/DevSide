@@ -1,5 +1,5 @@
 /**
- * Dual-target Manifest V3 build script for DevSide.
+ * Dual-target Manifest V3 build script for DevSide v2.0.
  * Outputs:
  *   - dist/chromium/  (Microsoft Edge Add-ons + Chrome/Brave/Arc Load Unpacked)
  *   - dist/firefox/   (Firefox Add-ons AMO with sidebar_action + Gecko metadata)
@@ -30,11 +30,11 @@ function copyRecursive(src, dest) {
 function createChromiumManifest() {
   return {
     manifest_version: 3,
-    name: 'DevSide — Offline Side-Panel Dev Toolkit',
+    name: 'DevSide — Side-Panel Dev Workbench',
     short_name: 'DevSide',
     version: VERSION,
     description:
-      'Offline side-panel dev toolkit: JSON tree, JWT decoder, regex tester, color & font inspector, encoders, cron, URL, IDs & diff.',
+      'Side-panel dev workbench: Full-page screenshots, Lighthouse audit, API tester, JSON, JWT, Regex, Color, Storage & Layout.',
     icons: {
       '16': 'icons/icon16.png',
       '32': 'icons/icon32.png',
@@ -68,11 +68,11 @@ function createChromiumManifest() {
 function createFirefoxManifest() {
   return {
     manifest_version: 3,
-    name: 'DevSide — Offline Side-Panel Dev Toolkit',
+    name: 'DevSide — Side-Panel Dev Workbench',
     short_name: 'DevSide',
     version: VERSION,
     description:
-      'Offline sidebar dev toolkit: JSON tree, JWT decoder, regex tester, color & font inspector, encoders, cron, URL, IDs & diff.',
+      'Sidebar dev workbench: Full-page screenshots, Lighthouse audit, API tester, JSON, JWT, Regex, Color, Storage & Layout.',
     icons: {
       '16': 'icons/icon16.png',
       '32': 'icons/icon32.png',
@@ -123,7 +123,7 @@ async function main() {
   cleanDir(DIST_DIR);
   cleanDir(STAGING_DIR);
 
-  console.log('1/4 Building Side Panel React application...');
+  console.log('1/4 Building Side Panel & Screenshot Annotator React apps...');
   await build({
     configFile: false,
     root: ROOT,
@@ -137,6 +137,7 @@ async function main() {
       rollupOptions: {
         input: {
           sidepanel: path.join(ROOT, 'sidepanel.html'),
+          editor: path.join(ROOT, 'editor.html'),
         },
       },
     },
@@ -168,6 +169,9 @@ async function main() {
   for (const script of [
     { entry: 'src/content.ts', out: 'content.js', name: 'DevSideContent' },
     { entry: 'src/pixel-picker.ts', out: 'pixel-picker.js', name: 'DevSidePixelPicker' },
+    { entry: 'src/screenshot-selector.ts', out: 'screenshot-selector.js', name: 'DevSideRegionSelector' },
+    { entry: 'src/audit-collector.ts', out: 'audit-collector.js', name: 'DevSideAuditCollector' },
+    { entry: 'src/layout-debugger.ts', out: 'layout-debugger.js', name: 'DevSideLayoutDebugger' },
   ]) {
     await build({
       configFile: false,

@@ -2,7 +2,7 @@ import type { Config } from 'tailwindcss';
 
 export default {
   darkMode: 'class',
-  content: ['./sidepanel.html', './src/**/*.{ts,tsx}'],
+  content: ['./sidepanel.html', './editor.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       fontFamily: {

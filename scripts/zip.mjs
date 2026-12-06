@@ -45,6 +45,7 @@ function zipSourceArchive(outPath) {
 
     const includeFiles = [
       'sidepanel.html',
+      'editor.html',
       'package.json',
       'package-lock.json',
       'tsconfig.json',
