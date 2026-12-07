@@ -1,6 +1,39 @@
-# DevSide — Side-Panel Dev Workbench (v2.0)
+# DevSide — Side-Panel Dev Workbench (v2.5)
 
 A fast, **local-first, zero-telemetry** cross-browser Manifest V3 developer workbench built for **Microsoft Edge, Firefox, and Chrome/Brave/Arc** that lives right inside your browser's native Side Panel / Sidebar.
+
+---
+
+## Download & Install (100% Free)
+
+| Browser | Channel | Status | Link |
+|---|---|---|---|
+| **Microsoft Edge** | Edge Add-ons Store | Live | [Install from Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/devside-%E2%80%94-sidepanel-dev-/kmklngcehanokcjgenmalidebmapkhfa) |
+| **Mozilla Firefox** | Firefox Add-ons (AMO) | In Review | [View on Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/devside-side-panel-dev-workben/) *(in review)* |
+| **Chrome / Brave / Arc / Vivaldi** | GitHub Releases (`.zip`) | Live | [Download Latest Release](https://github.com/omprasanna/devside/releases/latest) |
+
+### 1. Microsoft Edge (Recommended — 1-Click Install)
+1. Open the [DevSide Edge Add-ons page](https://microsoftedge.microsoft.com/addons/detail/devside-%E2%80%94-sidepanel-dev-/kmklngcehanokcjgenmalidebmapkhfa).
+2. Click **Get** → **Add extension**.
+3. Click the **DevSide** icon in Edge's toolbar to open the native Side Panel.
+
+### 2. Chrome / Brave / Arc / Vivaldi (From GitHub Releases)
+1. Download **`devside-chromium-v*.zip`** from [GitHub Releases](https://github.com/omprasanna/devside/releases/latest).
+2. Extract the `.zip` into a permanent folder (do not delete this folder after loading).
+3. Open `chrome://extensions` (or `brave://extensions` / `vivaldi://extensions`).
+4. Toggle **Developer mode** on (top-right).
+5. Click **Load unpacked** and select the extracted folder.
+6. Pin and click the **DevSide** toolbar icon to open the Side Panel.
+
+### 3. Mozilla Firefox
+- **Store Install *(In Review)*:** Once AMO approval completes, install in 1 click from [Firefox Add-ons (AMO)](https://addons.mozilla.org/en-US/firefox/addon/devside-side-panel-dev-workben/).
+- **Try Now (While in Review):**
+  1. Download **`devside-firefox-v*.zip`** from [GitHub Releases](https://github.com/omprasanna/devside/releases/latest) and extract it.
+  2. Open `about:debugging#/runtime/this-firefox` in Firefox.
+  3. Click **Load Temporary Add-on…** and select `manifest.json` inside the extracted folder.
+  4. Click the **DevSide** toolbar icon to toggle the Firefox Sidebar.
+
+---
 
 ## 16 Built-In Tools (4 Categories + `Ctrl+K` Command Palette)
 
@@ -46,7 +79,7 @@ npm run zip:all    # Package Chromium, Firefox, and AMO Source archives in relea
 
 ---
 
-## Loading Locally
+## Loading Locally (From Source)
 
 - **Edge / Chrome / Brave / Arc:** Open `edge://extensions` or `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `dist/chromium`.
 - **Firefox:** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → select `dist/firefox/manifest.json`.

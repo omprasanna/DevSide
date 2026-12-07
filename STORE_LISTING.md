@@ -3,7 +3,7 @@
 > Single source of truth for publishing **DevSide — Side-Panel Dev Workbench** for free on **Microsoft Edge Add-ons**, **Firefox Add-ons (AMO)**, and **GitHub Releases** (Chrome/Brave/Arc).
 
 - **Extension Name:** DevSide — Side-Panel Dev Workbench
-- **Version:** `2.0.0`
+- **Version:** `2.5.0`
 - **Category:** Developer Tools
 - **Cost:** ₹0 (Edge Partner Center = Free, Firefox AMO = Free, GitHub Releases = Free)
 - **Privacy Policy URL:** `https://github.com/omprasanna/DevToolkit/blob/main/PRIVACY.md`
@@ -58,14 +58,14 @@ DevSide turns your browser's native side panel into a fast, local-first 16-tool 
 
 ---
 
-## Release & Publishing Steps (`v2.0.0`)
+## Release & Publishing Steps (`v2.5.0`)
 
 1. Run `npm run typecheck && npm run test && npm run build && npm run zip:all`.
-2. **Microsoft Edge Add-ons (₹0):** Upload `release/devside-chromium-v2.0.0.zip` and `store-assets/icon300.png` at [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/).
-3. **Firefox Add-ons AMO (₹0):** Upload `release/devside-firefox-v2.0.0.zip` + source archive `release/devside-source-v2.0.0.zip` at [AMO Developer Hub](https://addons.mozilla.org/developers/). Build instructions: Node 20+, `npm ci && npm run build` → `dist/firefox/`.
+2. **Microsoft Edge Add-ons (₹0):** Upload `release/devside-chromium-v2.5.0.zip` and `store-assets/icon300.png` at [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/).
+3. **Firefox Add-ons AMO (₹0):** Upload `release/devside-firefox-v2.5.0.zip` + source archive `release/devside-source-v2.5.0.zip` at [AMO Developer Hub](https://addons.mozilla.org/developers/). Build instructions: Node 20+, `npm ci && npm run build` → `dist/firefox/`.
 4. **GitHub Releases (₹0):**
    ```bash
-   git tag v2.0.0
-   git push origin v2.0.0
+   git tag v2.5.0
+   git push origin v2.5.0
    ```
    GitHub Actions automatically runs tests, builds both targets, and attaches all 3 `.zip` files to the release.
