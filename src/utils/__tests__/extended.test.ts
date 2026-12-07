@@ -9,7 +9,7 @@ import {
   decodeHtmlEntities,
   computeHash,
 } from '../encoders';
-import { convertEpochInput, parseCronExpression } from '../timestamp';
+import { convertEpochInput, parseCronExpression, parseCronField } from '../timestamp';
 import { parseUrlString, rebuildUrlString, SAMPLE_URL } from '../url';
 import { generateUuidV4, generateUlid, generateNanoId, generateSecret, generateHexToken } from '../generators';
 import { computeLineDiff } from '../diff';
@@ -97,6 +97,24 @@ describe('Timestamp & Cron utilities', () => {
 
     expect(parseCronExpression('* * *').valid).toBe(false);
     expect(parseCronExpression('99 * * * *').valid).toBe(false);
+  });
+
+  it('expands day-of-week ranges from raw endpoints before normalizing', () => {
+    expect([...(parseCronField('7-7', 0, 6).values ?? [])]).toEqual([0]);
+    expect([...(parseCronField('5-7', 0, 6).values ?? [])]).toEqual([5, 6, 0]);
+    expect([...(parseCronField('0-7', 0, 6).values ?? [])]).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect([...(parseCronField('1-7', 0, 6).values ?? [])]).toEqual([1, 2, 3, 4, 5, 6, 0]);
+    expect([...(parseCronField('7-2', 0, 6).values ?? [])]).toEqual([0, 1, 2]);
+
+    const dayNames = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+    expect([...(parseCronField('SUN-7', 0, 6, dayNames).values ?? [])]).toEqual([
+      0, 1, 2, 3, 4, 5, 6,
+    ]);
+    expect([...(parseCronField('FRI-SUN', 0, 6, dayNames).values ?? [])]).toEqual([5, 6, 0]);
+    expect([...(parseCronField('SUN-SUN', 0, 6, dayNames).values ?? [])]).toEqual([0]);
+
+    // Non-day-of-week ranges do not wrap.
+    expect(parseCronField('50-10', 0, 59).error).toBeDefined();
   });
 });
 

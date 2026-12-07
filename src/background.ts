@@ -130,13 +130,51 @@ ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendRespons
   if (message?.type === 'DEVSIDE_CAPTURE_TAB') {
     void (async () => {
       try {
-        // This handler runs in the background (service-worker/event-page) context,
-        // where `currentWindow` has no window to resolve to. Use the last focused window.
-        const [tab] = await ext.tabs.query({ active: true, lastFocusedWindow: true });
-        if (!tab || tab.windowId === undefined) {
-          sendResponse({ ok: false, error: 'No active tab available.' });
+        const requestedTabId = message.tabId;
+        const requestedWindowId = message.windowId;
+
+        let tab: chrome.tabs.Tab | undefined;
+        if (requestedTabId !== undefined) {
+          try {
+            tab = await ext.tabs.get(requestedTabId);
+          } catch {
+            tab = undefined;
+          }
+          if (!tab || tab.id === undefined || tab.windowId === undefined) {
+            sendResponse({ ok: false, error: 'Target tab is no longer available.' });
+            return;
+          }
+          if (requestedWindowId !== undefined && tab.windowId !== requestedWindowId) {
+            sendResponse({ ok: false, error: 'Target tab window mismatch.' });
+            return;
+          }
+          if (tab.active !== true) {
+            sendResponse({ ok: false, error: 'Target tab is no longer active.' });
+            return;
+          }
+        } else if (requestedWindowId !== undefined) {
+          const tabs = await ext.tabs.query({ active: true, windowId: requestedWindowId });
+          tab = tabs[0];
+          if (!tab || tab.windowId === undefined) {
+            sendResponse({ ok: false, error: 'No active tab available.' });
+            return;
+          }
+        } else {
+          const tabs = await ext.tabs.query({ active: true, lastFocusedWindow: true });
+          tab = tabs[0];
+          if (!tab || tab.windowId === undefined) {
+            sendResponse({ ok: false, error: 'No active tab available.' });
+            return;
+          }
+        }
+
+        // Verify the target tab is still the active tab in its window before capture.
+        const activeTabs = await ext.tabs.query({ active: true, windowId: tab.windowId });
+        if (!activeTabs.some((t) => t.id === tab!.id)) {
+          sendResponse({ ok: false, error: 'Target tab is no longer active.' });
           return;
         }
+
         const dataUrl = await ext.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
         sendResponse({ ok: true, dataUrl });
       } catch (err) {

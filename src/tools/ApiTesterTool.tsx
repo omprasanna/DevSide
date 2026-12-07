@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import {
   createDefaultApiRequest,
+  formFieldsFromBody,
   prepareFetchRequest,
+  sanitizeApiRequest,
   type ApiRequestConfig,
   type AuthType,
   type BodyType,
@@ -171,6 +173,12 @@ export function ApiTesterTool({
       headers: parsed.request.headers,
       body: parsed.request.body,
       bodyType: parsed.request.bodyType,
+      // Form requests are serialized from `formFields`, so split an imported
+      // x-www-form-urlencoded body into editable rows instead of dropping it.
+      formFields:
+        parsed.request.bodyType === 'form'
+          ? formFieldsFromBody(parsed.request.body)
+          : prev.formFields,
     }));
     setShowCurlImport(false);
     setCurlDraft('');
@@ -584,7 +592,16 @@ export function ApiTesterTool({
             {req.bodyType === 'form' ? (
               <KeyValueEditor
                 rows={req.formFields}
-                onChange={(formFields) => setReq((r) => ({ ...r, formFields }))}
+                onChange={(formFields) =>
+                  setReq((r) => ({
+                    ...r,
+                    formFields,
+                    // Form bodies are serialized from these rows. Drop the
+                    // imported raw body so removed/disabled rows cannot be
+                    // resurrected by the fallback path in prepareFetchRequest.
+                    body: '',
+                  }))
+                }
                 keyPlaceholder="field"
                 valPlaceholder="value"
               />
@@ -628,14 +645,28 @@ export function ApiTesterTool({
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.target.value = '';
                         if (!f) return;
                         void f.text().then((txt) => {
                           try {
-                            const arr = JSON.parse(txt) as ApiRequestConfig[];
-                            if (Array.isArray(arr)) {
-                              setCollections((prev) => [...arr, ...prev]);
-                              onToast(`Imported ${arr.length} request(s)`);
+                            const parsed: unknown = JSON.parse(txt);
+                            if (!Array.isArray(parsed)) {
+                              onToast('Collection must be a JSON array', 'error');
+                              return;
                             }
+                            const now = Date.now();
+                            const imported = parsed
+                              .map((item, idx) => {
+                                const clean = sanitizeApiRequest(item);
+                                return clean ? { ...clean, id: `col-${now}-${idx}` } : null;
+                              })
+                              .filter((item): item is ApiRequestConfig => item !== null);
+                            if (imported.length === 0) {
+                              onToast('No valid requests found in collection', 'error');
+                              return;
+                            }
+                            setCollections((prev) => [...imported, ...prev]);
+                            onToast(`Imported ${imported.length} request(s)`);
                           } catch {
                             onToast('Invalid collection JSON', 'error');
                           }

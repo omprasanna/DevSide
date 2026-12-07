@@ -24,6 +24,17 @@ export interface PendingContextAction {
   nonce: number;
 }
 
+/**
+ * Trigger dispatched by the command palette. The permission promise is created
+ * inside the palette click handler so the browser still sees a user gesture
+ * when `permissions.request` runs; consumers should await it instead of
+ * requesting access again from an effect.
+ */
+export interface ExternalTrigger {
+  nonce: number;
+  permission?: Promise<boolean>;
+}
+
 export interface LayoutDebuggerConfig {
   outlines: boolean;
   overflows: boolean;
@@ -52,11 +63,13 @@ export type RuntimeMessage =
   | { type: 'DEVSIDE_PIXEL_CANCELLED' }
   | { type: 'DEVSIDE_STOP_PIXEL_PICKER' }
   | { type: 'DEVSIDE_INIT_PIXEL_PICKER'; dataUrl: string }
-  | { type: 'DEVSIDE_CAPTURE_TAB' }
+  | { type: 'DEVSIDE_CAPTURE_TAB'; tabId?: number; windowId?: number }
+  | { type: 'DEVSIDE_INIT_REGION_SELECT'; tabId: number }
   | {
       type: 'DEVSIDE_REGION_SELECTED';
       rect: PixelRect;
       viewport: { width: number; height: number };
+      tabId?: number;
     }
   | { type: 'DEVSIDE_REGION_CANCELLED' }
   | { type: 'DEVSIDE_STOP_REGION_SELECT' }

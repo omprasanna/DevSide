@@ -215,6 +215,8 @@ export function ColorInspectorTool({
       try {
         const cap = (await api.runtime.sendMessage({
           type: 'DEVSIDE_CAPTURE_TAB',
+          tabId: tab.id,
+          windowId: tab.windowId,
         } satisfies RuntimeMessage)) as { ok: boolean; dataUrl?: string; error?: string };
 
         if (!cap?.ok || !cap.dataUrl) {

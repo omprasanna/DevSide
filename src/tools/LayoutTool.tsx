@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Grid,
   AlertOctagon,
@@ -15,13 +15,14 @@ import {
   requestAllUrlsPermissionSync,
 } from '../extension/browserApi';
 import type {
+  ExternalTrigger,
   LayoutDebuggerConfig,
   LayoutMetricsPayload,
   RuntimeMessage,
 } from '../extension/types';
 
 interface LayoutToolProps {
-  externalOutlineToggleNonce: number;
+  externalOutlineToggleTrigger: ExternalTrigger;
   onConsumeExternalToggle: () => void;
   onToast: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
@@ -43,13 +44,21 @@ function twBp(w: number): string {
 }
 
 export function LayoutTool({
-  externalOutlineToggleNonce,
+  externalOutlineToggleTrigger,
   onConsumeExternalToggle,
   onToast,
 }: LayoutToolProps) {
   const [config, setConfig] = useState<LayoutDebuggerConfig>(EMPTY_CONFIG);
   const [metrics, setMetrics] = useState<LayoutMetricsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // The latest requested config (accumulates rapid toggles) and the config most
+  // recently confirmed on the page. Pushes are serialized so an older request
+  // can never overwrite a newer one.
+  const desiredRef = useRef<LayoutDebuggerConfig>(EMPTY_CONFIG);
+  const appliedRef = useRef<LayoutDebuggerConfig>(EMPTY_CONFIG);
+  const pendingPermRef = useRef<Promise<boolean> | null>(null);
+  const runningRef = useRef(false);
 
   useEffect(() => {
     const api = getExtensionApi();
@@ -59,7 +68,11 @@ export function LayoutTool({
       if (message?.type === 'DEVSIDE_LAYOUT_METRICS') {
         setMetrics(message.payload);
       } else if (message?.type === 'DEVSIDE_LAYOUT_RULER_STOPPED') {
-        setConfig((c) => ({ ...c, ruler: false }));
+        // Keep the refs in sync so a later toggle does not re-enable the ruler.
+        const next = { ...desiredRef.current, ruler: false };
+        desiredRef.current = next;
+        appliedRef.current = { ...appliedRef.current, ruler: false };
+        setConfig(next);
       }
     };
 
@@ -67,25 +80,44 @@ export function LayoutTool({
     return () => api.runtime.onMessage.removeListener(listener);
   }, []);
 
-  const pushConfigWithPerm = useCallback(
-    (nextConfig: LayoutDebuggerConfig, permPromise: Promise<boolean>) => {
-      setError(null);
-      void (async () => {
-        try {
+  const runPushQueue = useCallback(() => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    void (async () => {
+      try {
+        setError(null);
+        // Keep applying until the page matches the latest requested config.
+        for (;;) {
+          const permPromise = pendingPermRef.current;
+          if (!permPromise) break;
+          pendingPermRef.current = null;
+          const target = desiredRef.current;
           const granted = await permPromise;
           if (!granted) {
-            setError('Site access permission is required to toggle page layout overlays.');
-            return;
+            if (desiredRef.current === target) {
+              desiredRef.current = appliedRef.current;
+              setConfig(appliedRef.current);
+              setError('Site access permission is required to toggle page layout overlays.');
+            }
+            continue;
           }
           const api = getExtensionApi();
           const tab = await getActiveTab();
           if (!api || tab?.id === undefined) {
-            setError('No active webpage tab found.');
-            return;
+            if (desiredRef.current === target) {
+              desiredRef.current = appliedRef.current;
+              setConfig(appliedRef.current);
+              setError('No active webpage tab found.');
+            }
+            continue;
           }
           if (isRestrictedUrl(tab.url)) {
-            setError('Cannot debug layout on restricted browser pages.');
-            return;
+            if (desiredRef.current === target) {
+              desiredRef.current = appliedRef.current;
+              setConfig(appliedRef.current);
+              setError('Cannot debug layout on restricted browser pages.');
+            }
+            continue;
           }
 
           await api.scripting.executeScript({
@@ -94,15 +126,29 @@ export function LayoutTool({
           });
           await api.tabs.sendMessage(tab.id, {
             type: 'DEVSIDE_LAYOUT_STATE',
-            config: nextConfig,
+            config: target,
           } satisfies RuntimeMessage);
-          setConfig(nextConfig);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : 'Unable to apply layout debugger.');
+          appliedRef.current = target;
+          setConfig(target);
+          if (!pendingPermRef.current) break;
         }
-      })();
+      } catch (err) {
+        desiredRef.current = appliedRef.current;
+        setConfig(appliedRef.current);
+        setError(err instanceof Error ? err.message : 'Unable to apply layout debugger.');
+      } finally {
+        runningRef.current = false;
+      }
+    })();
+  }, []);
+
+  const requestConfig = useCallback(
+    (nextConfig: LayoutDebuggerConfig, permPromise: Promise<boolean>) => {
+      desiredRef.current = nextConfig;
+      pendingPermRef.current = permPromise;
+      runPushQueue();
     },
-    [],
+    [runPushQueue],
   );
 
   const toggleOption = (key: keyof LayoutDebuggerConfig) => {
@@ -110,23 +156,31 @@ export function LayoutTool({
       setError('Layout Debugger requires running inside Chrome, Edge, or Firefox.');
       return;
     }
-    const next = { ...config, [key]: !config[key] };
-    pushConfigWithPerm(next, requestAllUrlsPermissionSync());
+    const next = { ...desiredRef.current, [key]: !desiredRef.current[key] };
+    requestConfig(next, requestAllUrlsPermissionSync());
   };
 
   useEffect(() => {
-    if (externalOutlineToggleNonce > 0) {
+    if (externalOutlineToggleTrigger.nonce > 0) {
+      // The palette click handler requested permission during the user
+      // gesture; only request again as a fallback for other dispatchers.
+      const permission = externalOutlineToggleTrigger.permission;
       onConsumeExternalToggle();
       if (!isExtensionContext()) return;
-      const next = { ...config, outlines: !config.outlines };
-      pushConfigWithPerm(next, requestAllUrlsPermissionSync());
+      const next = { ...desiredRef.current, outlines: !desiredRef.current.outlines };
+      requestConfig(next, permission ?? requestAllUrlsPermissionSync());
       onToast(next.outlines ? 'CSS Outlines enabled' : 'CSS Outlines disabled', 'info');
     }
-  }, [externalOutlineToggleNonce, onConsumeExternalToggle, config, pushConfigWithPerm, onToast]);
+  }, [
+    externalOutlineToggleTrigger,
+    onConsumeExternalToggle,
+    requestConfig,
+    onToast,
+  ]);
 
   const handleResetAll = () => {
     if (!isExtensionContext()) return;
-    pushConfigWithPerm(EMPTY_CONFIG, Promise.resolve(true));
+    requestConfig(EMPTY_CONFIG, Promise.resolve(true));
     onToast('Cleared all page layout overlays', 'info');
   };
 

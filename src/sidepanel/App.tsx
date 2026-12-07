@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Moon, Sun, Command, Shield } from 'lucide-react';
 import type { ToolId } from '../utils/detect';
-import type { PendingContextAction } from '../extension/types';
+import type { ExternalTrigger, PendingContextAction } from '../extension/types';
 import {
   getExtensionApi,
   isExtensionContext,
@@ -69,12 +69,14 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspectTrigger, setInspectTrigger] = useState(0);
-  const [shotTrigger, setShotTrigger] = useState<{ mode: 'visible' | 'fullpage' | null; nonce: number }>({
+  const [shotTrigger, setShotTrigger] = useState<
+    ExternalTrigger & { mode: 'visible' | 'fullpage' | null }
+  >({
     mode: null,
     nonce: 0,
   });
-  const [auditTrigger, setAuditTrigger] = useState(0);
-  const [outlineTrigger, setOutlineTrigger] = useState(0);
+  const [auditTrigger, setAuditTrigger] = useState<ExternalTrigger>({ nonce: 0 });
+  const [outlineTrigger, setOutlineTrigger] = useState<ExternalTrigger>({ nonce: 0 });
   const [externalCurl, setExternalCurl] = useState<string | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -228,8 +230,8 @@ export function App() {
 
   const consumeInspectTrigger = useCallback(() => setInspectTrigger(0), []);
   const consumeShotTrigger = useCallback(() => setShotTrigger({ mode: null, nonce: 0 }), []);
-  const consumeAuditTrigger = useCallback(() => setAuditTrigger(0), []);
-  const consumeOutlineTrigger = useCallback(() => setOutlineTrigger(0), []);
+  const consumeAuditTrigger = useCallback(() => setAuditTrigger({ nonce: 0 }), []);
+  const consumeOutlineTrigger = useCallback(() => setOutlineTrigger({ nonce: 0 }), []);
   const consumeExternalCurl = useCallback(() => setExternalCurl(null), []);
 
   const currentMeta = TOOLS.find((t) => t.id === activeTool) ?? TOOLS[0];
@@ -360,14 +362,14 @@ export function App() {
         )}
         {activeTool === 'audit' && (
           <AuditTool
-            externalRunNonce={auditTrigger}
+            externalRunTrigger={auditTrigger}
             onConsumeExternalRun={consumeAuditTrigger}
             onToast={showToast}
           />
         )}
         {activeTool === 'layout' && (
           <LayoutTool
-            externalOutlineToggleNonce={outlineTrigger}
+            externalOutlineToggleTrigger={outlineTrigger}
             onConsumeExternalToggle={consumeOutlineTrigger}
             onToast={showToast}
           />
@@ -399,20 +401,26 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onTriggerInspect={handleTriggerInspect}
         onTriggerVisibleShot={() => {
+          // Request access while the palette click still counts as a user
+          // gesture, then hand the promise to the screenshot tool.
+          const permission = requestAllUrlsPermissionSync();
           setActiveTool('screenshot');
-          setShotTrigger({ mode: 'visible', nonce: Date.now() });
+          setShotTrigger({ mode: 'visible', nonce: Date.now(), permission });
         }}
         onTriggerFullPageShot={() => {
+          const permission = requestAllUrlsPermissionSync();
           setActiveTool('screenshot');
-          setShotTrigger({ mode: 'fullpage', nonce: Date.now() });
+          setShotTrigger({ mode: 'fullpage', nonce: Date.now(), permission });
         }}
         onTriggerAudit={() => {
+          const permission = requestAllUrlsPermissionSync();
           setActiveTool('audit');
-          setAuditTrigger((n) => n + 1);
+          setAuditTrigger({ nonce: Date.now(), permission });
         }}
         onTriggerOutlines={() => {
+          const permission = requestAllUrlsPermissionSync();
           setActiveTool('layout');
-          setOutlineTrigger((n) => n + 1);
+          setOutlineTrigger({ nonce: Date.now(), permission });
         }}
       />
 

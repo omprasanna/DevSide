@@ -18,7 +18,7 @@ import {
   isRestrictedUrl,
   requestAllUrlsPermissionSync,
 } from '../extension/browserApi';
-import type { RuntimeMessage } from '../extension/types';
+import type { ExternalTrigger, RuntimeMessage } from '../extension/types';
 import { clampCropRect, computeFullPageSlices, formatBytes, type PixelRect } from '../utils/screenshot';
 import { saveScreenshotToDb } from '../utils/screenshotStore';
 
@@ -33,7 +33,7 @@ interface CapturedShot {
 }
 
 interface ScreenshotToolProps {
-  externalModeTrigger: { mode: 'visible' | 'fullpage' | null; nonce: number };
+  externalModeTrigger: ExternalTrigger & { mode: 'visible' | 'fullpage' | null };
   onConsumeExternalTrigger: () => void;
   onToast: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
@@ -103,11 +103,13 @@ export function ScreenshotTool({
     });
   }, []);
 
-  const captureTabDataUrl = async (): Promise<string> => {
+  const captureTabDataUrl = async (tabId?: number, windowId?: number): Promise<string> => {
     const api = getExtensionApi();
     if (!api) throw new Error('Extension context unavailable.');
     const resp = (await api.runtime.sendMessage({
       type: 'DEVSIDE_CAPTURE_TAB',
+      tabId,
+      windowId,
     } satisfies RuntimeMessage)) as { ok: boolean; dataUrl?: string; error?: string };
     if (!resp?.ok || !resp.dataUrl) {
       throw new Error(resp?.error ?? 'Failed to capture visible tab.');
@@ -137,7 +139,7 @@ export function ScreenshotTool({
             return;
           }
 
-          const dataUrl = await captureTabDataUrl();
+          const dataUrl = await captureTabDataUrl(tab.id, tab.windowId);
           const img = await loadImage(dataUrl);
           const canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth;
@@ -177,6 +179,7 @@ export function ScreenshotTool({
       void (async () => {
         const api = getExtensionApi();
         let tabId: number | undefined;
+        let tabWindowId: number | undefined;
         let origX = 0;
         let origY = 0;
 
@@ -196,6 +199,7 @@ export function ScreenshotTool({
             return;
           }
           tabId = tab.id;
+          tabWindowId = tab.windowId;
 
           // Step 1: Prepare page & measure scroll dimensions
           const [{ result: metrics }] = await api.scripting.executeScript({
@@ -243,7 +247,14 @@ export function ScreenshotTool({
               return;
             }
 
+            const activeTabCheck = await getActiveTab();
+            if (activeTabCheck?.id !== tabId) {
+              throw new Error('Active tab changed during full-page capture.');
+            }
+
             const slice = plan.slices[i];
+            // Keep fixed/sticky UI in the first frame; hide it for the rest so
+            // repeated headers do not appear in every stitched slice.
             const hideFixed = i > 0;
 
             await api.scripting.executeScript({
@@ -271,7 +282,11 @@ export function ScreenshotTool({
             await sleep(i === 0 ? 180 : 560);
             if (cancelRef.current) return;
 
-            const dataUrl = await captureTabDataUrl();
+            const activeTabBeforeCapture = await getActiveTab();
+            if (activeTabBeforeCapture?.id !== tabId) {
+              throw new Error('Active tab changed during full-page capture.');
+            }
+            const dataUrl = await captureTabDataUrl(tabId, tabWindowId);
             const img = await loadImage(dataUrl);
 
             if (!stitchCanvas) {
@@ -341,7 +356,7 @@ export function ScreenshotTool({
     const api = getExtensionApi();
     if (!api?.runtime?.onMessage) return;
 
-    const listener = (message: RuntimeMessage) => {
+    const listener = (message: RuntimeMessage, sender?: { tab?: { id?: number } }) => {
       if (message?.type === 'DEVSIDE_REGION_CANCELLED') {
         selectorTabIdRef.current = null;
         setBusyMode(null);
@@ -349,11 +364,22 @@ export function ScreenshotTool({
       }
 
       if (message?.type === 'DEVSIDE_REGION_SELECTED') {
+        // Bind the selection to the tab that produced it. `sender.tab` is the
+        // authoritative source; the stored id and message payload cover
+        // side-panel re-opens and races around selector initialization.
+        const sourceTabId =
+          sender?.tab?.id ?? message.tabId ?? selectorTabIdRef.current ?? undefined;
         selectorTabIdRef.current = null;
         void (async () => {
           try {
             const tab = await getActiveTab();
-            const dataUrl = await captureTabDataUrl();
+            if (sourceTabId === undefined || tab?.id !== sourceTabId) {
+              setError(
+                'The selected tab is no longer active. Switch back to it and start region capture again.',
+              );
+              return;
+            }
+            const dataUrl = await captureTabDataUrl(tab.id, tab.windowId);
             const img = await loadImage(dataUrl);
             const crop: PixelRect = clampCropRect(message.rect, message.viewport, {
               width: img.naturalWidth,
@@ -394,12 +420,16 @@ export function ScreenshotTool({
   useEffect(() => {
     if (externalModeTrigger.nonce > 0 && externalModeTrigger.mode) {
       const mode = externalModeTrigger.mode;
+      // The palette click handler already called permissions.request while the
+      // user gesture was active; await that promise here instead of asking
+      // again from this effect.
+      const permission = externalModeTrigger.permission;
       onConsumeExternalTrigger();
       if (!isExtensionContext()) {
         setError('Screenshots require running inside Chrome, Edge, or Firefox.');
         return;
       }
-      const perm = requestAllUrlsPermissionSync();
+      const perm = permission ?? requestAllUrlsPermissionSync();
       if (mode === 'visible') captureVisibleWithPerm(perm);
       else if (mode === 'fullpage') captureFullPageWithPerm(perm);
     }
@@ -468,6 +498,14 @@ export function ScreenshotTool({
           files: ['screenshot-selector.js'],
         });
         selectorTabIdRef.current = tab.id;
+        // Tell the injected selector which tab it belongs to so its selection
+        // message can be matched against the active tab at capture time.
+        void api.tabs
+          .sendMessage(tab.id, {
+            type: 'DEVSIDE_INIT_REGION_SELECT',
+            tabId: tab.id,
+          } satisfies RuntimeMessage)
+          .catch(() => {});
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to start region selector.');
         setBusyMode(null);

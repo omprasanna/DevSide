@@ -153,23 +153,23 @@ export function decodeJwt(token: string, nowMs: number = Date.now()): JwtDecodeR
   let status: JwtStatus = 'no-expiry';
   let statusDetail = 'No exp claim present';
 
-  if (nbf !== undefined && nowSec < nbf) {
+  // Expiry wins over `nbf`: a token past its `exp` is invalid even if its
+  // `nbf` claim is also (inconsistently) in the future.
+  if (exp !== undefined && nowSec >= exp) {
+    status = 'expired';
+    statusDetail = isValidDateSeconds(exp)
+      ? `Expired ${formatRelativeSeconds(exp, nowSec)}`
+      : 'Expired (timestamp out of Date range)';
+  } else if (nbf !== undefined && nowSec < nbf) {
     status = 'not-yet-valid';
     statusDetail = isValidDateSeconds(nbf)
       ? `Active ${formatRelativeSeconds(nbf, nowSec)}`
       : 'Not yet valid (timestamp out of Date range)';
   } else if (exp !== undefined) {
-    if (nowSec >= exp) {
-      status = 'expired';
-      statusDetail = isValidDateSeconds(exp)
-        ? `Expired ${formatRelativeSeconds(exp, nowSec)}`
-        : 'Expired (timestamp out of Date range)';
-    } else {
-      status = 'valid';
-      statusDetail = isValidDateSeconds(exp)
-        ? `Expires ${formatRelativeSeconds(exp, nowSec)}`
-        : 'Valid (timestamp out of Date range)';
-    }
+    status = 'valid';
+    statusDetail = isValidDateSeconds(exp)
+      ? `Expires ${formatRelativeSeconds(exp, nowSec)}`
+      : 'Valid (timestamp out of Date range)';
   }
 
   return {

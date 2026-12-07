@@ -93,6 +93,7 @@ declare global {
   let rafId: number | null = null;
   let lastClientX = 0;
   let lastClientY = 0;
+  let sourceTabId: number | null = null;
 
   function renderBox(rect: { x: number; y: number; width: number; height: number }): void {
     if (rect.width < 2 || rect.height < 2) {
@@ -112,6 +113,25 @@ declare global {
     dim.style.top = `${Math.max(8, rect.y - 24)}px`;
   }
 
+  function elementRectAt(
+    clientX: number,
+    clientY: number,
+  ): { x: number; y: number; width: number; height: number } | null {
+    // Temporarily disable pointer-events on host to peek at the element underneath.
+    host.style.pointerEvents = 'none';
+    const el = document.elementFromPoint(clientX, clientY);
+    host.style.pointerEvents = 'auto';
+
+    if (!el || el === host || el === document.documentElement) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.max(0, r.left),
+      y: Math.max(0, r.top),
+      width: Math.min(window.innerWidth - Math.max(0, r.left), r.width),
+      height: Math.min(window.innerHeight - Math.max(0, r.top), r.height),
+    };
+  }
+
   function updateHover(): void {
     rafId = null;
     if (isDragging) {
@@ -124,21 +144,9 @@ declare global {
       return;
     }
 
-    // Temporarily disable pointer-events on host to peek element underneath
-    host.style.pointerEvents = 'none';
-    const el = document.elementFromPoint(lastClientX, lastClientY);
-    host.style.pointerEvents = 'auto';
-
-    if (el && el !== host && el !== document.documentElement) {
-      const r = el.getBoundingClientRect();
-      hoveredElementRect = {
-        x: Math.max(0, r.left),
-        y: Math.max(0, r.top),
-        width: Math.min(window.innerWidth - Math.max(0, r.left), r.width),
-        height: Math.min(window.innerHeight - Math.max(0, r.top), r.height),
-      };
-      renderBox(hoveredElementRect);
-    }
+    const rect = elementRectAt(lastClientX, lastClientY);
+    hoveredElementRect = rect;
+    renderBox(rect ?? { x: 0, y: 0, width: 0, height: 0 });
   }
 
   function onPointerMove(e: PointerEvent): void {
@@ -159,6 +167,9 @@ declare global {
     lastClientX = e.clientX;
     lastClientY = e.clientY;
     currentRect = { x: startX, y: startY, width: 0, height: 0 };
+    // Capture the element under the pointer at press time. A quick click can
+    // otherwise fall back to a hover rect from an older pointer position.
+    hoveredElementRect = elementRectAt(e.clientX, e.clientY);
   }
 
   function onPointerUp(e: PointerEvent): void {
@@ -191,6 +202,7 @@ declare global {
             type: 'DEVSIDE_REGION_SELECTED',
             rect: finalRect,
             viewport,
+            tabId: sourceTabId ?? undefined,
           } satisfies RuntimeMessage);
         });
       });
@@ -210,6 +222,10 @@ declare global {
   }
 
   function onMessage(msg: RuntimeMessage): void {
+    if (msg?.type === 'DEVSIDE_INIT_REGION_SELECT') {
+      sourceTabId = msg.tabId;
+      return;
+    }
     if (msg?.type === 'DEVSIDE_STOP_REGION_SELECT') {
       cleanup(false);
     }

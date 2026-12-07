@@ -116,6 +116,39 @@ function applyPixelateBlur(
   ctx.putImageData(imgData, rx, ry);
 }
 
+function paintAnnotations(ctx: CanvasRenderingContext2D, list: Annotation[]): void {
+  for (const ann of list) {
+    if (ann.kind === 'blur') {
+      applyPixelateBlur(ctx, ann.x, ann.y, ann.w, ann.h, ann.blockSize);
+    } else if (ann.kind === 'rect') {
+      ctx.strokeStyle = ann.color;
+      ctx.lineWidth = ann.width;
+      ctx.strokeRect(ann.x, ann.y, ann.w, ann.h);
+    } else if (ann.kind === 'arrow') {
+      drawArrow(ctx, ann.x1, ann.y1, ann.x2, ann.y2, ann.color, ann.width);
+    } else if (ann.kind === 'pen' && ann.points.length > 1) {
+      ctx.strokeStyle = ann.color;
+      ctx.lineWidth = ann.width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ann.points[0].x, ann.points[0].y);
+      for (let i = 1; i < ann.points.length; i++) {
+        ctx.lineTo(ann.points[i].x, ann.points[i].y);
+      }
+      ctx.stroke();
+    } else if (ann.kind === 'text') {
+      ctx.font = `700 ${ann.size}px ui-sans-serif, system-ui, sans-serif`;
+      const metrics = ctx.measureText(ann.text);
+      const pad = 6;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(ann.x - pad, ann.y - ann.size, metrics.width + pad * 2, ann.size + pad * 1.4);
+      ctx.fillStyle = ann.color;
+      ctx.fillText(ann.text, ann.x, ann.y);
+    }
+  }
+}
+
 export function EditorApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
@@ -176,36 +209,7 @@ export function EditorApp() {
     ctx.drawImage(img, 0, 0);
 
     const list = draft ? [...annotations, draft] : annotations;
-    for (const ann of list) {
-      if (ann.kind === 'blur') {
-        applyPixelateBlur(ctx, ann.x, ann.y, ann.w, ann.h, ann.blockSize);
-      } else if (ann.kind === 'rect') {
-        ctx.strokeStyle = ann.color;
-        ctx.lineWidth = ann.width;
-        ctx.strokeRect(ann.x, ann.y, ann.w, ann.h);
-      } else if (ann.kind === 'arrow') {
-        drawArrow(ctx, ann.x1, ann.y1, ann.x2, ann.y2, ann.color, ann.width);
-      } else if (ann.kind === 'pen' && ann.points.length > 1) {
-        ctx.strokeStyle = ann.color;
-        ctx.lineWidth = ann.width;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(ann.points[0].x, ann.points[0].y);
-        for (let i = 1; i < ann.points.length; i++) {
-          ctx.lineTo(ann.points[i].x, ann.points[i].y);
-        }
-        ctx.stroke();
-      } else if (ann.kind === 'text') {
-        ctx.font = `700 ${ann.size}px ui-sans-serif, system-ui, sans-serif`;
-        const metrics = ctx.measureText(ann.text);
-        const pad = 6;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-        ctx.fillRect(ann.x - pad, ann.y - ann.size, metrics.width + pad * 2, ann.size + pad * 1.4);
-        ctx.fillStyle = ann.color;
-        ctx.fillText(ann.text, ann.x, ann.y);
-      }
-    }
+    paintAnnotations(ctx, list);
 
     if (cropRect && Math.abs(cropRect.w) > 4 && Math.abs(cropRect.h) > 4) {
       const rx = cropRect.w < 0 ? cropRect.x + cropRect.w : cropRect.x;
@@ -306,24 +310,38 @@ export function EditorApp() {
 
   const applyCrop = () => {
     const canvas = canvasRef.current;
-    if (!canvas || !cropRect) return;
-    const rx = Math.max(0, Math.round(cropRect.w < 0 ? cropRect.x + cropRect.w : cropRect.x));
-    const ry = Math.max(0, Math.round(cropRect.h < 0 ? cropRect.y + cropRect.h : cropRect.y));
-    const rw = Math.min(canvas.width - rx, Math.round(Math.abs(cropRect.w)));
-    const rh = Math.min(canvas.height - ry, Math.round(Math.abs(cropRect.h)));
+    const img = baseImageRef.current;
+    if (!canvas || !img || !cropRect) return;
+    // Clamp both drag endpoints independently, so a selection that starts or
+    // ends outside the canvas cannot produce a crop larger than the image.
+    const x1 = Math.max(0, Math.min(canvas.width, Math.round(cropRect.x)));
+    const x2 = Math.max(0, Math.min(canvas.width, Math.round(cropRect.x + cropRect.w)));
+    const y1 = Math.max(0, Math.min(canvas.height, Math.round(cropRect.y)));
+    const y2 = Math.max(0, Math.min(canvas.height, Math.round(cropRect.y + cropRect.h)));
+    const rx = Math.min(x1, x2);
+    const ry = Math.min(y1, y2);
+    const rw = Math.abs(x2 - x1);
+    const rh = Math.abs(y2 - y1);
     if (rw < 10 || rh < 10) return;
 
-    // Render clean flattened canvas without crop overlay first
-    setCropRect(null);
-    window.requestAnimationFrame(() => {
-      const temp = document.createElement('canvas');
-      temp.width = rw;
-      temp.height = rh;
-      temp.getContext('2d')?.drawImage(canvas, rx, ry, rw, rh, 0, 0, rw, rh);
-      temp.toBlob((blob) => {
-        if (blob) loadBlobIntoCanvas(blob, title);
-      }, 'image/png');
-    });
+    // Flatten the un-cropped scene (base image + annotations, no crop shading)
+    // into an off-screen canvas, then crop that. This avoids racing the canvas
+    // redraw and accidentally baking the crop overlay into the output.
+    const scene = document.createElement('canvas');
+    scene.width = canvas.width;
+    scene.height = canvas.height;
+    const sceneCtx = scene.getContext('2d', { willReadFrequently: true });
+    if (!sceneCtx) return;
+    sceneCtx.drawImage(img, 0, 0);
+    paintAnnotations(sceneCtx, annotations);
+
+    const temp = document.createElement('canvas');
+    temp.width = rw;
+    temp.height = rh;
+    temp.getContext('2d')?.drawImage(scene, rx, ry, rw, rh, 0, 0, rw, rh);
+    temp.toBlob((blob) => {
+      if (blob) loadBlobIntoCanvas(blob, title);
+    }, 'image/png');
   };
 
   const exportBlob = (mime: 'image/png' | 'image/webp'): Promise<Blob> =>
@@ -366,21 +384,17 @@ export function EditorApp() {
   };
 
   const handleUndo = () => {
-    setAnnotations((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setRedoStack((r) => [...r, last]);
-      return prev.slice(0, -1);
-    });
+    if (annotations.length === 0) return;
+    const last = annotations[annotations.length - 1];
+    setAnnotations(annotations.slice(0, -1));
+    setRedoStack((r) => [...r, last]);
   };
 
   const handleRedo = () => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setAnnotations((a) => [...a, last]);
-      return prev.slice(0, -1);
-    });
+    if (redoStack.length === 0) return;
+    const last = redoStack[redoStack.length - 1];
+    setRedoStack(redoStack.slice(0, -1));
+    setAnnotations((a) => [...a, last]);
   };
 
   return (
@@ -480,7 +494,10 @@ export function EditorApp() {
             </button>
             <button
               type="button"
-              onClick={() => setAnnotations([])}
+              onClick={() => {
+                setAnnotations([]);
+                setRedoStack([]);
+              }}
               disabled={annotations.length === 0}
               title="Clear annotations"
               className="rounded-md border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:text-rose-400 disabled:opacity-40"

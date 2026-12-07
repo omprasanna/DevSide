@@ -24,11 +24,11 @@ import {
   isRestrictedUrl,
   requestAllUrlsPermissionSync,
 } from '../extension/browserApi';
-import type { RuntimeMessage } from '../extension/types';
+import type { ExternalTrigger, RuntimeMessage } from '../extension/types';
 import { CopyButton } from '../components/CopyButton';
 
 interface AuditToolProps {
-  externalRunNonce: number;
+  externalRunTrigger: ExternalTrigger;
   onConsumeExternalRun: () => void;
   onToast: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
@@ -85,7 +85,7 @@ function ScoreRing({ label, score }: { label: string; score: number }) {
 }
 
 export function AuditTool({
-  externalRunNonce,
+  externalRunTrigger,
   onConsumeExternalRun,
   onToast,
 }: AuditToolProps) {
@@ -150,15 +150,18 @@ export function AuditTool({
   }, []);
 
   useEffect(() => {
-    if (externalRunNonce > 0) {
+    if (externalRunTrigger.nonce > 0) {
+      // The palette click handler requested permission during the user
+      // gesture; only request again as a fallback for other dispatchers.
+      const permission = externalRunTrigger.permission;
       onConsumeExternalRun();
       if (!isExtensionContext()) {
         setError('Page Audit requires running inside Chrome, Edge, or Firefox.');
         return;
       }
-      runAuditWithPerm(requestAllUrlsPermissionSync());
+      runAuditWithPerm(permission ?? requestAllUrlsPermissionSync());
     }
-  }, [externalRunNonce, onConsumeExternalRun, runAuditWithPerm]);
+  }, [externalRunTrigger, onConsumeExternalRun, runAuditWithPerm]);
 
   const handleRunClick = () => {
     if (!isExtensionContext()) {
@@ -252,7 +255,7 @@ export function AuditTool({
             <div>
               <div className="text-[10px] text-slate-500">CLS · Size</div>
               <div className="font-semibold">
-                {report.vitals.cls !== null ? report.vitals.cls.toFixed(2) : '0.00'} ·{' '}
+                {report.vitals.cls !== null ? report.vitals.cls.toFixed(2) : '—'} ·{' '}
                 {formatBytes(report.vitals.totalTransferBytes)}
               </div>
             </div>

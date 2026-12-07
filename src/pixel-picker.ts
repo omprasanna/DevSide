@@ -159,19 +159,16 @@ declare global {
     dot.style.backgroundColor = currentHex;
     hexLabel.textContent = `${currentHex.toUpperCase()} · Esc`;
 
+    // Keep the sampled source rectangle inside the image so edge pixels are
+    // magnified correctly instead of being clipped or shifted.
     const sampleRadius = 6; // 12x12 zoomed into 96x96
+    const sampleSize = sampleRadius * 2;
+    const sampleW = Math.min(sampleSize, sourceCanvas.width);
+    const sampleH = Math.min(sampleSize, sourceCanvas.height);
+    const sampleX = Math.max(0, Math.min(sourceCanvas.width - sampleW, sx - sampleRadius));
+    const sampleY = Math.max(0, Math.min(sourceCanvas.height - sampleH, sy - sampleRadius));
     zoomCtx.clearRect(0, 0, 96, 96);
-    zoomCtx.drawImage(
-      sourceCanvas,
-      sx - sampleRadius,
-      sy - sampleRadius,
-      sampleRadius * 2,
-      sampleRadius * 2,
-      0,
-      0,
-      96,
-      96,
-    );
+    zoomCtx.drawImage(sourceCanvas, sampleX, sampleY, sampleW, sampleH, 0, 0, 96, 96);
 
     loupe.style.display = 'flex';
     let lx = lastX + 18;

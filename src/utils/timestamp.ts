@@ -84,7 +84,7 @@ const MONTH_LABELS = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
-function parseCronField(
+export function parseCronField(
   field: string,
   min: number,
   max: number,
@@ -103,6 +103,19 @@ function parseCronField(
     // Allow 7 as Sunday in day-of-week
     if (max === 6 && n === 7) return 0;
     if (n < min || n > max) return null;
+    return n;
+  };
+
+  const parseRangeAtom = (token: string): number | null => {
+    if (nameMap && Object.prototype.hasOwnProperty.call(nameMap, token)) {
+      return nameMap[token];
+    }
+    if (!/^\d+$/.test(token)) return null;
+    const n = Number(token);
+    // Keep the raw `7` endpoint so `0-7`/`1-7` expand across the full week
+    // instead of collapsing both endpoints to Sunday before the range runs.
+    const upper = max === 6 ? 7 : max;
+    if (n < min || n > upper) return null;
     return n;
   };
 
@@ -129,15 +142,21 @@ function parseCronField(
     if (rangePart.includes('-')) {
       const [startRaw, endRaw, extraDash] = rangePart.split('-');
       if (extraDash !== undefined) return { error: `Invalid range "${rangePart}"` };
-      const start = parseAtom(startRaw);
-      // Allow Sunday at end of weekday range (e.g., 5-7 or FRI-SUN -> 5, 6, 0)
-      const isDowSundayEnd = max === 6 && (endRaw === '7' || endRaw === 'sun');
-      const end = isDowSundayEnd ? 7 : parseAtom(endRaw);
-      if (start === null || end === null || start > end) {
+      const start = parseRangeAtom(startRaw);
+      const end = parseRangeAtom(endRaw);
+      if (start === null || end === null) {
         return { error: `Invalid range "${rangePart}" (allowed ${min}–${max})` };
       }
-      for (let v = start; v <= end; v += step) {
-        values.add(max === 6 && v === 7 ? 0 : v);
+      // Sunday spellings (`0`, `7`, `sun`) all normalize to 0 in the final
+      // value set, but the raw 7 endpoint is preserved here so `0-7` covers
+      // the whole week. Day-of-week ranges may still wrap across Sunday
+      // (e.g. FRI-SUN 5-7), so extend the bound by one week when needed.
+      const endBound = max === 6 && start > end ? end + 7 : end;
+      if (start > endBound) {
+        return { error: `Invalid range "${rangePart}" (allowed ${min}–${max})` };
+      }
+      for (let v = start; v <= endBound; v += step) {
+        values.add(max === 6 ? v % 7 : v);
       }
       continue;
     }

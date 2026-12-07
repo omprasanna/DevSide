@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import {
   buildCookieAssignment,
-  buildCookieDeletion,
+  cookieDomainCandidates,
+  cookiePathCandidates,
   parseDocumentCookies,
   type PageStorageSnapshot,
   type StorageEntry,
@@ -35,8 +36,17 @@ interface StorageToolProps {
   onToast: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
+function hostnameFromOrigin(origin: string): string {
+  try {
+    return new URL(origin).hostname;
+  } catch {
+    return '';
+  }
+}
+
 export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
   const [snapshot, setSnapshot] = useState<PageStorageSnapshot | null>(null);
+  const [snapshotTabId, setSnapshotTabId] = useState<number | null>(null);
   const [kind, setKind] = useState<StorageKind>('local');
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +59,7 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
   const [editingVal, setEditingVal] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const fetchStorage = (permPromise: Promise<boolean>) => {
+  const fetchStorage = (permPromise: Promise<boolean>, preferredTabId?: number) => {
     setError(null);
     setLoading(true);
     setConfirmClear(false);
@@ -62,18 +72,24 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
           return;
         }
         const api = getExtensionApi();
-        const tab = await getActiveTab();
-        if (!api || tab?.id === undefined) {
+        let tabId: number | undefined = preferredTabId;
+        let tabUrl: string | undefined;
+        if (tabId === undefined) {
+          const active = await getActiveTab();
+          tabId = active?.id;
+          tabUrl = active?.url;
+        }
+        if (!api || tabId === undefined) {
           setError('No active webpage tab found.');
           return;
         }
-        if (isRestrictedUrl(tab.url)) {
+        if (tabUrl !== undefined && isRestrictedUrl(tabUrl)) {
           setError('Cannot inspect storage on restricted browser pages.');
           return;
         }
 
         const [{ result }] = await api.scripting.executeScript({
-          target: { tabId: tab.id },
+          target: { tabId },
           func: () => {
             const readStore = (store: Storage) => {
               const out: Array<{ key: string; value: string; sizeBytes: number }> = [];
@@ -87,6 +103,7 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
             };
             return {
               origin: window.location.origin,
+              pathname: window.location.pathname,
               local: readStore(window.localStorage),
               session: readStore(window.sessionStorage),
               cookieHeader: document.cookie || '',
@@ -95,8 +112,10 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
         });
 
         if (!result) throw new Error('Unable to read tab storage.');
+        setSnapshotTabId(tabId);
         setSnapshot({
           origin: result.origin,
+          pathname: result.pathname,
           local: result.local,
           session: result.session,
           cookies: parseDocumentCookies(result.cookieHeader),
@@ -119,41 +138,100 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
 
   const mutateEntry = async (action: 'set' | 'remove' | 'clear', key?: string, value?: string) => {
     const api = getExtensionApi();
-    const tab = await getActiveTab();
-    if (!api || tab?.id === undefined) return;
+    if (!api || !snapshot) return;
+    // `document.cookie` does not expose path/domain, so setting a cookie that
+    // already exists would silently move it to `path=/`. Treat that as an edit
+    // and require an explicit delete first.
+    if (
+      kind === 'cookies' &&
+      action === 'set' &&
+      key !== undefined &&
+      snapshot.cookies.some((cookie) => cookie.key === key)
+    ) {
+      onToast(
+        'Cookie scope (path/domain) cannot be determined; delete the cookie before adding it again.',
+        'info',
+      );
+      return;
+    }
+    // Mutate the tab the snapshot was taken from, not whichever tab is active
+    // now (the user may have switched tabs since loading the snapshot).
+    const tabId = snapshotTabId ?? (await getActiveTab())?.id;
+    if (tabId === undefined) return;
     try {
       const cookieAssign = key ? buildCookieAssignment(key, value ?? '') : '';
-      const cookieDelete = key ? buildCookieDeletion(key) : '';
-      await api.scripting.executeScript({
-        target: { tabId: tab.id },
-        args: [kind, action, key ?? '', value ?? '', cookieAssign, cookieDelete],
+      const cookiePaths = cookiePathCandidates(snapshot.pathname);
+      const cookieDomains = cookieDomainCandidates(hostnameFromOrigin(snapshot.origin));
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId },
+        args: [
+          kind,
+          action,
+          key ?? '',
+          value ?? '',
+          cookieAssign,
+          snapshot.origin,
+          cookiePaths,
+          cookieDomains,
+        ],
         func: (
           storeKind: StorageKind,
           op: 'set' | 'remove' | 'clear',
           k: string,
           v: string,
           cSet: string,
-          cDel: string,
+          expectedOrigin: string,
+          cPaths: string[],
+          cDomains: string[],
         ) => {
+          // The tab may have navigated since the snapshot was read; refuse to
+          // touch storage on a different origin.
+          if (window.location.origin !== expectedOrigin) {
+            return 'origin-mismatch';
+          }
+          const expire = (name: string, path: string, domain: string) => {
+            const domainAttr = domain ? `; domain=${domain}` : '';
+            document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=${path}${domainAttr}`;
+          };
           if (storeKind === 'cookies') {
-            if (op === 'set') document.cookie = cSet;
-            else if (op === 'remove') document.cookie = cDel;
-            else if (op === 'clear') {
+            if (op === 'set') {
+              // Remove any existing cookie with this name across all plausible
+              // scopes first, so editing a path/domain-scoped cookie does not
+              // leave the original intact and create a duplicate.
+              for (const path of cPaths) {
+                for (const domain of cDomains) expire(k, path, domain);
+              }
+              document.cookie = cSet;
+            } else if (op === 'remove') {
+              for (const path of cPaths) {
+                for (const domain of cDomains) expire(k, path, domain);
+              }
+            } else if (op === 'clear') {
+              // `document.cookie` hides each cookie's path/domain, so expire
+              // every visible name across all plausible combinations.
               for (const part of document.cookie.split(';')) {
                 const name = part.split('=')[0]?.trim();
-                if (name) {
-                  document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+                if (!name) continue;
+                for (const path of cPaths) {
+                  for (const domain of cDomains) expire(name, path, domain);
                 }
               }
             }
-            return;
+            return 'ok';
           }
           const target = storeKind === 'local' ? window.localStorage : window.sessionStorage;
           if (op === 'set') target.setItem(k, v);
           else if (op === 'remove') target.removeItem(k);
           else if (op === 'clear') target.clear();
+          return 'ok';
         },
       });
+      if (result === 'origin-mismatch') {
+        setError(
+          'This tab has navigated to a different origin. Refresh the storage snapshot before editing.',
+        );
+        return;
+      }
       onToast(
         action === 'clear'
           ? `Cleared ${kind} storage`
@@ -161,8 +239,8 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
             ? `Deleted "${key}"`
             : `Saved "${key}"`,
       );
-      // Reload snapshot silently
-      fetchStorage(Promise.resolve(true));
+      // Reload the same tab's snapshot silently
+      fetchStorage(Promise.resolve(true), tabId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Storage update failed.');
     }
@@ -257,7 +335,7 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
           {kind === 'cookies' && (
             <div className="flex items-start gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-2 py-1.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
               <Info className="mt-0.5 h-3 w-3 shrink-0" />
-              <span>Shows JavaScript-accessible cookies (`document.cookie`). `HttpOnly` cookies are protected by the browser.</span>
+              <span>Shows JavaScript-accessible cookies (`document.cookie`). `HttpOnly` cookies are protected by the browser. Cookie path/domain scope is not exposed, so editing an existing cookie is disabled; delete and re-add it to change its value.</span>
             </div>
           )}
 
@@ -419,6 +497,13 @@ export function StorageTool({ onOpenInJson, onToast }: StorageToolProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          if (kind === 'cookies') {
+                            onToast(
+                              'Cookie scope (path/domain) cannot be determined; delete and re-add the cookie to change its value.',
+                              'info',
+                            );
+                            return;
+                          }
                           setEditingKey(entry.key);
                           setEditingVal(entry.value);
                         }}

@@ -106,8 +106,43 @@ function clampScore(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v)));
 }
 
+export interface LayoutShiftEntry {
+  startTime: number;
+  value: number;
+}
+
+/**
+ * Cumulative Layout Shift is the largest session window: consecutive shifts
+ * separated by less than one second, spanning at most five seconds. Summing
+ * every shift over the page lifetime overstates CLS.
+ */
+export function largestClsSessionWindow(entries: readonly LayoutShiftEntry[]): number {
+  const sorted = [...entries].sort((a, b) => a.startTime - b.startTime);
+  let best = 0;
+  let windowValue = 0;
+  let windowStart = 0;
+  let lastShift = 0;
+  let hasWindow = false;
+
+  for (const entry of sorted) {
+    const continuesWindow =
+      hasWindow && entry.startTime - lastShift < 1000 && entry.startTime - windowStart < 5000;
+    if (continuesWindow) {
+      windowValue += entry.value;
+    } else {
+      windowStart = entry.startTime;
+      windowValue = entry.value;
+      hasWindow = true;
+    }
+    lastShift = entry.startTime;
+    if (windowValue > best) best = windowValue;
+  }
+
+  return best;
+}
+
 function scoreThreshold(value: number | null, good: number, poor: number): { status: AuditStatus; score: number } {
-  if (value === null) return { status: 'pass', score: 100 };
+  if (value === null) return { status: 'warn', score: 0 };
   if (value <= good) return { status: 'pass', score: 100 };
   if (value >= poor) return { status: 'fail', score: 20 };
   const ratio = (value - good) / (poor - good);
@@ -130,7 +165,7 @@ export function scorePageAudit(snapshot: PageAuditSnapshot): AuditReport {
       category: 'performance',
       title: 'Time to First Byte (TTFB)',
       ...ttfb,
-      weight: 2,
+      weight: p.ttfbMs !== null ? 2 : 0,
       summary: p.ttfbMs !== null ? `${Math.round(p.ttfbMs)} ms` : 'Not available',
       detail: 'Good ≤ 800 ms, Needs Improvement ≤ 1800 ms.',
     });
@@ -141,7 +176,7 @@ export function scorePageAudit(snapshot: PageAuditSnapshot): AuditReport {
       category: 'performance',
       title: 'First Contentful Paint (FCP)',
       ...fcp,
-      weight: 2,
+      weight: p.fcpMs !== null ? 2 : 0,
       summary: p.fcpMs !== null ? `${Math.round(p.fcpMs)} ms` : 'Not measured',
       detail: 'Good ≤ 1800 ms, Poor > 3000 ms.',
     });
@@ -152,7 +187,7 @@ export function scorePageAudit(snapshot: PageAuditSnapshot): AuditReport {
       category: 'performance',
       title: 'Largest Contentful Paint (LCP)',
       ...lcp,
-      weight: 3,
+      weight: p.lcpMs !== null ? 3 : 0,
       summary: p.lcpMs !== null ? `${Math.round(p.lcpMs)} ms` : 'Not reported yet',
       detail: 'Core Web Vital: Good ≤ 2.5 s, Poor > 4.0 s.',
     });
@@ -163,8 +198,8 @@ export function scorePageAudit(snapshot: PageAuditSnapshot): AuditReport {
       category: 'performance',
       title: 'Cumulative Layout Shift (CLS)',
       ...cls,
-      weight: 3,
-      summary: p.cls !== null ? p.cls.toFixed(3) : '0.000',
+      weight: p.cls !== null ? 3 : 0,
+      summary: p.cls !== null ? p.cls.toFixed(3) : 'Not measured',
       detail: 'Core Web Vital: Good ≤ 0.10, Poor > 0.25.',
     });
 
@@ -452,7 +487,7 @@ export function scorePageAudit(snapshot: PageAuditSnapshot): AuditReport {
       category: 'seo',
       title: 'Open Graph, Twitter & Structured Data',
       status: socialCount >= 3 && s.invalidJsonLdCount === 0 ? 'pass' : 'warn',
-      score: Math.min(100, socialCount * 25 - s.invalidJsonLdCount * 30),
+      score: clampScore(socialCount * 25 - s.invalidJsonLdCount * 30),
       weight: 2,
       summary: `${socialCount}/4 social tags · ${s.jsonLdCount} JSON-LD block(s)`,
       detail:

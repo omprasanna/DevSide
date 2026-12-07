@@ -3,7 +3,7 @@
  * Collects Performance/CWV, Accessibility, Best Practices, and SEO signals
  * directly from the active tab and supports pulsing/highlighting offending elements.
  */
-import type { ContrastSample, PageAuditSnapshot } from './utils/audit';
+import { largestClsSessionWindow, type ContrastSample, type PageAuditSnapshot } from './utils/audit';
 import type { RuntimeMessage } from './extension/types';
 
 declare global {
@@ -150,26 +150,21 @@ declare global {
   }
 
   try {
-    let clsSum = 0;
-    const clsObs = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries() as Array<
+    const shifts: Array<{ startTime: number; value: number }> = [];
+    const collectShifts = (list: PerformanceEntryList) => {
+      for (const entry of list as Array<
         PerformanceEntry & { hadRecentInput?: boolean; value?: number }
       >) {
         if (!entry.hadRecentInput && typeof entry.value === 'number') {
-          clsSum += entry.value;
+          shifts.push({ startTime: entry.startTime, value: entry.value });
         }
       }
-    });
+    };
+    const clsObs = new PerformanceObserver((list) => collectShifts(list.getEntries()));
     clsObs.observe({ type: 'layout-shift', buffered: true });
-    for (const entry of clsObs.takeRecords() as Array<
-      PerformanceEntry & { hadRecentInput?: boolean; value?: number }
-    >) {
-      if (!entry.hadRecentInput && typeof entry.value === 'number') {
-        clsSum += entry.value;
-      }
-    }
+    collectShifts(clsObs.takeRecords());
     clsObs.disconnect();
-    clsValue = clsSum;
+    clsValue = largestClsSessionWindow(shifts);
   } catch {
     clsValue = null;
   }

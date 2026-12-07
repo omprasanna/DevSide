@@ -12,6 +12,10 @@ export function usePersistentState<T>(
 ): [T, (value: T | ((prev: T) => T)) => void, boolean] {
   const [state, setState] = useState<T>(initialValue);
   const [loaded, setLoaded] = useState(false);
+  // Mirrors the latest state synchronously so updater functions never need to
+  // run side effects inside React's `setState` callback.
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const timerRef = useRef<number | null>(null);
   const initialRef = useRef(initialValue);
   const dirtyRef = useRef(false);
@@ -50,19 +54,18 @@ export function usePersistentState<T>(
   const setPersistedState = useCallback(
     (value: T | ((prev: T) => T)) => {
       dirtyRef.current = true;
-      setState((prev) => {
-        const next = typeof value === 'function' ? (value as (p: T) => T)(prev) : value;
-        pendingValueRef.current = { hasPending: true, value: next };
-        if (timerRef.current !== null) {
-          window.clearTimeout(timerRef.current);
-        }
-        timerRef.current = window.setTimeout(() => {
-          timerRef.current = null;
-          pendingValueRef.current.hasPending = false;
-          void storageSet(key, next);
-        }, debounceMs);
-        return next;
-      });
+      const next = typeof value === 'function' ? (value as (p: T) => T)(stateRef.current) : value;
+      stateRef.current = next;
+      pendingValueRef.current = { hasPending: true, value: next };
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        pendingValueRef.current.hasPending = false;
+        void storageSet(key, next);
+      }, debounceMs);
+      setState(next);
     },
     [debounceMs, key],
   );
