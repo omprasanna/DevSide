@@ -77,4 +77,14 @@ export type RuntimeMessage =
   | { type: 'DEVSIDE_HIGHLIGHT_SELECTOR'; selector: string }
   | { type: 'DEVSIDE_LAYOUT_STATE'; config: LayoutDebuggerConfig }
   | { type: 'DEVSIDE_LAYOUT_METRICS'; payload: LayoutMetricsPayload }
-  | { type: 'DEVSIDE_LAYOUT_RULER_STOPPED' };
+  | { type: 'DEVSIDE_LAYOUT_RULER_STOPPED' }
+  | { type: 'DEVSIDE_STOP_TAKE_SCREENSHOT' }
+  | {
+      type: 'DEVSIDE_OPEN_IN_EDITOR';
+      dataUrl: string;
+      width: number;
+      height: number;
+      title: string;
+      url: string;
+      mode: 'visible' | 'fullpage' | 'region';
+    };

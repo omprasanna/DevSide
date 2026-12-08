@@ -1,4 +1,6 @@
 import { detectToolForText } from './utils/detect';
+import { dataUrlToBlobBytes } from './utils/screenshot';
+import { saveScreenshotToDb } from './utils/screenshotStore';
 import type { PendingContextAction, RuntimeMessage } from './extension/types';
 
 interface FirefoxSidebarAction {
@@ -13,6 +15,7 @@ interface ExtApi {
   scripting: typeof chrome.scripting;
   action: typeof chrome.action;
   contextMenus: typeof chrome.contextMenus;
+  commands?: typeof chrome.commands;
   sidePanel?: typeof chrome.sidePanel;
   sidebarAction?: FirefoxSidebarAction;
 }
@@ -21,6 +24,7 @@ const ext: ExtApi =
   (globalThis as unknown as { browser?: ExtApi }).browser ??
   (globalThis as unknown as { chrome: ExtApi }).chrome;
 
+const MENU_TAKE_SCREENSHOT = 'devside-take-screenshot';
 const MENU_INSPECT_SELECTION = 'devside-inspect-selection';
 const MENU_INSPECT_ELEMENT = 'devside-inspect-element';
 
@@ -41,6 +45,11 @@ async function setupContextMenus(): Promise<void> {
       ext.contextMenus.removeAll(() => resolve());
     });
     ext.contextMenus.create({
+      id: MENU_TAKE_SCREENSHOT,
+      title: 'Take Screenshot (DevSide)',
+      contexts: ['page', 'frame', 'selection', 'image'],
+    });
+    ext.contextMenus.create({
       id: MENU_INSPECT_SELECTION,
       title: 'Inspect selection in DevSide',
       contexts: ['selection'],
@@ -53,6 +62,14 @@ async function setupContextMenus(): Promise<void> {
   } catch (err) {
     console.error('DevSide: contextMenus setup failed', err);
   }
+}
+
+async function injectTakeScreenshot(tabId: number): Promise<void> {
+  if (!ext.scripting?.executeScript) return;
+  await ext.scripting.executeScript({
+    target: { tabId },
+    files: ['take-screenshot.js'],
+  });
 }
 
 // Configure side panel immediately on service worker startup (Chromium)
@@ -70,9 +87,36 @@ if (ext.sidebarAction && ext.action?.onClicked) {
   });
 }
 
-// Context menu clicks: preserve user gesture when opening sidebar/sidePanel
+// Keyboard shortcut (Alt+Shift+S): launches Firefox-style Take Screenshot directly on page
+if (ext.commands?.onCommand) {
+  ext.commands.onCommand.addListener((command) => {
+    if (command !== 'take-screenshot') return;
+    void (async () => {
+      try {
+        const tabs = await ext.tabs.query({ active: true, lastFocusedWindow: true });
+        const tab = tabs[0];
+        if (tab?.id !== undefined) {
+          await injectTakeScreenshot(tab.id);
+        }
+      } catch (err) {
+        console.error('DevSide: take-screenshot command failed', err);
+      }
+    })();
+  });
+}
+
+// Context menu clicks: Take Screenshot runs directly in page; other items open side panel
 if (ext.contextMenus?.onClicked) {
   ext.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === MENU_TAKE_SCREENSHOT) {
+      if (tab?.id !== undefined) {
+        void injectTakeScreenshot(tab.id).catch((err) => {
+          console.error('DevSide: take-screenshot injection failed', err);
+        });
+      }
+      return;
+    }
+
     // Open panel immediately in the gesture turn before awaiting storage
     if (ext.sidebarAction?.open) {
       void ext.sidebarAction.open();
@@ -125,13 +169,13 @@ if (ext.contextMenus?.onClicked) {
   });
 }
 
-// Runtime message bridge (e.g., captureVisibleTab for Firefox Pixel Magnifier)
-ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+// Runtime message bridge (captureVisibleTab + opening editor.html from page overlay)
+ext.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
   if (message?.type === 'DEVSIDE_CAPTURE_TAB') {
     void (async () => {
       try {
-        const requestedTabId = message.tabId;
-        const requestedWindowId = message.windowId;
+        const requestedTabId = message.tabId ?? sender?.tab?.id;
+        const requestedWindowId = message.windowId ?? sender?.tab?.windowId;
 
         let tab: chrome.tabs.Tab | undefined;
         if (requestedTabId !== undefined) {
@@ -186,5 +230,33 @@ ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendRespons
     })();
     return true;
   }
+
+  if (message?.type === 'DEVSIDE_OPEN_IN_EDITOR') {
+    void (async () => {
+      try {
+        const { mime, bytes } = dataUrlToBlobBytes(message.dataUrl);
+        const blob = new Blob([bytes.slice().buffer], { type: mime });
+        await saveScreenshotToDb({
+          id: 'latest',
+          blob,
+          width: message.width,
+          height: message.height,
+          title: message.title || 'screenshot',
+          url: message.url || '',
+          mode: message.mode,
+          createdAt: Date.now(),
+        });
+        await ext.tabs.create({ url: ext.runtime.getURL('editor.html') });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to open screenshot editor.',
+        });
+      }
+    })();
+    return true;
+  }
+
   return false;
 });

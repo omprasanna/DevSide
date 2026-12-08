@@ -59,6 +59,12 @@ function createChromiumManifest() {
     },
     permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'contextMenus'],
     optional_host_permissions: ['<all_urls>'],
+    commands: {
+      'take-screenshot': {
+        suggested_key: { default: 'Alt+Shift+S' },
+        description: 'Take Screenshot (Full page, visible, or region)',
+      },
+    },
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'",
     },
@@ -104,6 +110,12 @@ function createFirefoxManifest() {
     },
     permissions: ['activeTab', 'scripting', 'storage', 'contextMenus'],
     optional_host_permissions: ['<all_urls>'],
+    commands: {
+      'take-screenshot': {
+        suggested_key: { default: 'Alt+Shift+S' },
+        description: 'Take Screenshot (Full page, visible, or region)',
+      },
+    },
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'",
     },
@@ -170,6 +182,7 @@ async function main() {
     { entry: 'src/content.ts', out: 'content.js', name: 'DevSideContent' },
     { entry: 'src/pixel-picker.ts', out: 'pixel-picker.js', name: 'DevSidePixelPicker' },
     { entry: 'src/screenshot-selector.ts', out: 'screenshot-selector.js', name: 'DevSideRegionSelector' },
+    { entry: 'src/take-screenshot.ts', out: 'take-screenshot.js', name: 'DevSideTakeScreenshot' },
     { entry: 'src/audit-collector.ts', out: 'audit-collector.js', name: 'DevSideAuditCollector' },
     { entry: 'src/layout-debugger.ts', out: 'layout-debugger.js', name: 'DevSideLayoutDebugger' },
   ]) {

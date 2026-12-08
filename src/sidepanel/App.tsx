@@ -3,8 +3,10 @@ import { Moon, Sun, Command, Shield } from 'lucide-react';
 import type { ToolId } from '../utils/detect';
 import type { ExternalTrigger, PendingContextAction } from '../extension/types';
 import {
+  getActiveTab,
   getExtensionApi,
   isExtensionContext,
+  isRestrictedUrl,
   requestAllUrlsPermissionSync,
   storageGet,
   storageRemove,
@@ -254,6 +256,43 @@ export function App() {
     })();
   };
 
+  const handleTriggerTakeScreenshot = () => {
+    if (!isExtensionContext()) {
+      showToast('Take Screenshot overlay requires running inside the browser extension.', 'error');
+      return;
+    }
+    const permission = requestAllUrlsPermissionSync();
+    void (async () => {
+      try {
+        const granted = await permission;
+        if (!granted) {
+          showToast('Site access permission is required to launch the screenshot overlay.', 'error');
+          return;
+        }
+        const api = getExtensionApi();
+        const tab = await getActiveTab();
+        if (!api || tab?.id === undefined) {
+          showToast('No active tab found.', 'error');
+          return;
+        }
+        if (isRestrictedUrl(tab.url)) {
+          showToast('Cannot launch screenshot overlay on restricted browser pages.', 'error');
+          return;
+        }
+        await api.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['take-screenshot.js'],
+        });
+        showToast('Take Screenshot overlay active on page', 'info');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to launch Take Screenshot overlay.',
+          'error',
+        );
+      }
+    })();
+  };
+
   const handleOpenInJson = useCallback(
     (jsonText: string) => {
       setJsonInput(jsonText);
@@ -400,6 +439,7 @@ export function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onTriggerInspect={handleTriggerInspect}
+        onTriggerTakeScreenshot={handleTriggerTakeScreenshot}
         onTriggerVisibleShot={() => {
           // Request access while the palette click still counts as a user
           // gesture, then hand the promise to the screenshot tool.

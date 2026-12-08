@@ -19,7 +19,14 @@ import {
   requestAllUrlsPermissionSync,
 } from '../extension/browserApi';
 import type { ExternalTrigger, RuntimeMessage } from '../extension/types';
-import { clampCropRect, computeFullPageSlices, formatBytes, type PixelRect } from '../utils/screenshot';
+import {
+  buildOverlaySamplePoints,
+  clampCropRect,
+  computeContainerRegionSlices,
+  computeFullPageSlices,
+  formatBytes,
+  type PixelRect,
+} from '../utils/screenshot';
 import { saveScreenshotToDb } from '../utils/screenshotStore';
 
 interface CapturedShot {
@@ -201,29 +208,137 @@ export function ScreenshotTool({
           tabId = tab.id;
           tabWindowId = tab.windowId;
 
-          // Step 1: Prepare page & measure scroll dimensions
+          // Step 1: Prepare page & measure scroll target (window or dominant SPA inner scroller)
           const [{ result: metrics }] = await api.scripting.executeScript({
             target: { tabId },
             func: () => {
               const docEl = document.documentElement;
-              const origScrollX = window.scrollX;
-              const origScrollY = window.scrollY;
+              const body = document.body;
+              const getParent = (el: Element): Element | null => {
+                if (el.parentElement) return el.parentElement;
+                const root = el.getRootNode();
+                return typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot && root.host ? root.host : null;
+              };
+              const hasBounds = (el: HTMLElement): DOMRect | null => {
+                const r = el.getBoundingClientRect();
+                const minW = Math.min(240, window.innerWidth * 0.25);
+                const minH = Math.min(220, window.innerHeight * 0.3);
+                if (r.width < minW || r.height < minH) return null;
+                const visW = Math.min(window.innerWidth, r.right) - Math.max(0, r.left);
+                const visH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
+                return visW >= minW && visH >= minH ? r : null;
+              };
+              let best: HTMLElement | null = null;
+              let bestArea = 0;
+              let bestScrollH = 0;
+              if (body) {
+                const stack: Element[] = [body];
+                let scanned = 0;
+                while (stack.length > 0 && scanned < 3500) {
+                  const node = stack.pop()!;
+                  scanned++;
+                  const tag = node.tagName;
+                  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'SVG' || tag === 'NOSCRIPT') continue;
+                  if (node instanceof HTMLElement && node !== docEl && node !== body && node.scrollHeight > node.clientHeight + 20) {
+                    const cs = window.getComputedStyle(node);
+                    const ov = cs.overflowY;
+                    if (
+                      cs.display !== 'none' &&
+                      cs.visibility !== 'hidden' &&
+                      (ov === 'auto' || ov === 'scroll' || ov === 'overlay')
+                    ) {
+                      const r = hasBounds(node);
+                      if (r) {
+                        const visW = Math.min(window.innerWidth, r.right) - Math.max(0, r.left);
+                        const visH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
+                        const area = visW * visH;
+                        if (area > bestArea || (area === bestArea && node.scrollHeight > bestScrollH)) {
+                          best = node;
+                          bestArea = area;
+                          bestScrollH = node.scrollHeight;
+                        }
+                      }
+                    }
+                  }
+                  for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+                  if (node.shadowRoot) {
+                    for (let i = node.shadowRoot.children.length - 1; i >= 0; i--) stack.push(node.shadowRoot.children[i]);
+                  }
+                }
+              }
+
+              const docMaxScrollY = Math.max(0, Math.max(docEl.scrollHeight, body?.scrollHeight ?? 0) - window.innerHeight);
+              let scrollEl: HTMLElement | null = null;
+              if (best) {
+                if (docMaxScrollY <= 24) {
+                  scrollEl = best;
+                } else {
+                  const br = best.getBoundingClientRect();
+                  const bMax = best.scrollHeight - best.clientHeight;
+                  if (br.height >= window.innerHeight * 0.5 && br.width >= window.innerWidth * 0.4 && bMax > Math.max(200, docMaxScrollY * 3)) {
+                    scrollEl = best;
+                  }
+                }
+              }
+
+              const origScrollX = scrollEl ? scrollEl.scrollLeft : window.scrollX;
+              const origScrollY = scrollEl ? scrollEl.scrollTop : window.scrollY;
+              let prevScrollBehavior = '';
+              if (scrollEl) {
+                prevScrollBehavior = scrollEl.style.scrollBehavior;
+                scrollEl.setAttribute('data-devside-scroll-target', '1');
+                scrollEl.style.scrollBehavior = 'auto';
+              }
+
               const st = document.createElement('style');
               st.id = '__devside-shot-prep';
               st.textContent = `
-                html, body { scroll-behavior: auto !important; }
-                html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; }
-                html { scrollbar-width: none !important; }
+                html, body, [data-devside-scroll-target] { scroll-behavior: auto !important; scrollbar-width: none !important; }
+                html::-webkit-scrollbar, body::-webkit-scrollbar, [data-devside-scroll-target]::-webkit-scrollbar { display: none !important; }
               `;
               document.head.appendChild(st);
+
+              type SavedStyle = { vis: string; visPrio: string; op: string; opPrio: string };
+              (window as unknown as Record<string, unknown>).__devSideShotState = {
+                scrollEl,
+                prevScrollBehavior,
+                hidden: new Map<HTMLElement, SavedStyle>(),
+                getParent,
+              };
+
+              if (scrollEl) {
+                const sr = scrollEl.getBoundingClientRect();
+                const portLeft = Math.max(0, Math.round(sr.left));
+                const portTop = Math.max(0, Math.round(sr.top));
+                const portRight = Math.max(portLeft + 1, Math.min(window.innerWidth, Math.round(sr.right)));
+                const portBottom = Math.max(portTop + 1, Math.min(window.innerHeight, Math.round(sr.bottom)));
+                const maxScrollY = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+                return {
+                  isElement: true,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                  portLeft,
+                  portTop,
+                  portRight,
+                  portBottom,
+                  maxScrollY,
+                  contentHeight: Math.max(portTop + 1, portBottom + maxScrollY),
+                  origScrollX,
+                  origScrollY,
+                };
+              }
+
+              const contentHeight = Math.max(body?.scrollHeight ?? 0, docEl.scrollHeight, window.innerHeight);
               return {
-                scrollHeight: Math.max(
-                  document.body?.scrollHeight ?? 0,
-                  docEl.scrollHeight,
-                  window.innerHeight,
-                ),
+                isElement: false,
                 viewportWidth: window.innerWidth,
                 viewportHeight: window.innerHeight,
+                portLeft: 0,
+                portTop: 0,
+                portRight: window.innerWidth,
+                portBottom: window.innerHeight,
+                maxScrollY: Math.max(0, contentHeight - window.innerHeight),
+                contentHeight,
                 origScrollX,
                 origScrollY,
               };
@@ -234,12 +349,32 @@ export function ScreenshotTool({
           origX = metrics.origScrollX;
           origY = metrics.origScrollY;
 
-          const plan = computeFullPageSlices(metrics.scrollHeight, metrics.viewportHeight);
+          const plan = metrics.isElement
+            ? computeContainerRegionSlices({
+                regionY: metrics.portTop,
+                regionHeight: Math.max(1, metrics.portBottom - metrics.portTop + metrics.maxScrollY),
+                viewportHeight: metrics.viewportHeight,
+                portTop: metrics.portTop,
+                portBottom: metrics.portBottom,
+                maxScrollY: metrics.maxScrollY,
+              })
+            : computeFullPageSlices(metrics.contentHeight, metrics.viewportHeight);
+          const samplePoints = buildOverlaySamplePoints(
+            metrics.portLeft,
+            metrics.portTop,
+            metrics.portRight,
+            metrics.portBottom,
+          );
           setProgress({ current: 0, total: plan.slices.length });
 
           let stitchCanvas: HTMLCanvasElement | null = null;
           let stitchCtx: CanvasRenderingContext2D | null = null;
+          let scaleX = 1;
           let scaleY = 1;
+          let cropX = 0;
+          let cropWidth = 0;
+          let didBaseScan = false;
+          let didTopScan = false;
 
           for (let i = 0; i < plan.slices.length; i++) {
             if (cancelRef.current) {
@@ -253,33 +388,246 @@ export function ScreenshotTool({
             }
 
             const slice = plan.slices[i];
-            // Keep fixed/sticky UI in the first frame; hide it for the rest so
-            // repeated headers do not appear in every stitched slice.
-            const hideFixed = i > 0;
 
             await api.scripting.executeScript({
               target: { tabId },
-              args: [slice.scrollY, hideFixed],
-              func: (targetY: number, shouldHideFixed: boolean) => {
-                if (shouldHideFixed) {
-                  const nodes = document.querySelectorAll('body *');
-                  const maxScan = Math.min(nodes.length, 2000);
-                  for (let k = 0; k < maxScan; k++) {
-                    const el = nodes[k] as HTMLElement;
-                    if (el.dataset.devsideFixedHidden) continue;
-                    const pos = window.getComputedStyle(el).position;
-                    if (pos === 'fixed' || pos === 'sticky') {
-                      el.dataset.devsideFixedHidden = el.style.visibility || '__empty__';
-                      el.style.visibility = 'hidden';
-                    }
+              args: [slice.scrollY],
+              func: (targetY: number) => {
+                const st = (window as unknown as { __devSideShotState?: { scrollEl: HTMLElement | null } })
+                  .__devSideShotState;
+                const sc = st?.scrollEl;
+                if (sc && sc.isConnected) {
+                  if (typeof sc.scrollTo === 'function') {
+                    sc.scrollTo({ left: 0, top: targetY, behavior: 'instant' as ScrollBehavior });
+                  } else {
+                    sc.scrollTop = targetY;
                   }
+                } else {
+                  window.scrollTo({ left: 0, top: targetY, behavior: 'instant' as ScrollBehavior });
                 }
-                window.scrollTo(0, targetY);
               },
             });
 
             // Respect Chrome/Edge MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec)
             await sleep(i === 0 ? 180 : 560);
+            if (cancelRef.current) return;
+
+            const includeTop = metrics.isElement || slice.scrollY > 0;
+            const runFullDomScan = !didBaseScan || (includeTop && !didTopScan);
+            didBaseScan = true;
+            if (includeTop) didTopScan = true;
+
+            await api.scripting.executeScript({
+              target: { tabId },
+              args: [
+                includeTop,
+                runFullDomScan,
+                samplePoints,
+                metrics.portLeft,
+                metrics.portTop,
+                metrics.portRight,
+                metrics.portBottom,
+              ],
+              func: (
+                shouldIncludeTop: boolean,
+                shouldRunDomScan: boolean,
+                pts: Array<{ x: number; y: number }>,
+                portLeft: number,
+                portTop: number,
+                portRight: number,
+                portBottom: number,
+              ) => {
+                type SavedStyle = { vis: string; visPrio: string; op: string; opPrio: string };
+                const shotState = (
+                  window as unknown as {
+                    __devSideShotState?: {
+                      scrollEl: HTMLElement | null;
+                      hidden: Map<HTMLElement, SavedStyle>;
+                    };
+                  }
+                ).__devSideShotState;
+                const scrollEl = shotState?.scrollEl && shotState.scrollEl.isConnected ? shotState.scrollEl : null;
+                const hidden = shotState?.hidden ?? new Map<HTMLElement, SavedStyle>();
+                const portH = Math.max(1, portBottom - portTop);
+                const bandBottomLimit = portTop + Math.min(180, portH * 0.28);
+
+                const getParent = (el: Element): Element | null => {
+                  if (el.parentElement) return el.parentElement;
+                  const root = el.getRootNode();
+                  return typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot && root.host ? root.host : null;
+                };
+                const contains = (anc: Element, desc: Element): boolean => {
+                  let cur: Element | null = desc;
+                  while (cur) {
+                    if (cur === anc) return true;
+                    cur = getParent(cur);
+                  }
+                  return false;
+                };
+                const isTopBand = (r: { top: number; bottom: number }) =>
+                  r.top <= portTop + 48 && r.bottom <= bandBottomLimit;
+                const overlaps = (r: { left: number; top: number; right: number; bottom: number }, mw = 16, mh = 12) =>
+                  Math.min(r.right, portRight) - Math.max(r.left, portLeft) >= mw &&
+                  Math.min(r.bottom, portBottom) - Math.max(r.top, portTop) >= mh;
+                const hideEl = (el: HTMLElement) => {
+                  if (
+                    el === document.documentElement ||
+                    el === document.body ||
+                    hidden.has(el) ||
+                    (scrollEl && (el === scrollEl || contains(el, scrollEl)))
+                  ) {
+                    return;
+                  }
+                  hidden.set(el, {
+                    vis: el.style.getPropertyValue('visibility'),
+                    visPrio: el.style.getPropertyPriority('visibility'),
+                    op: el.style.getPropertyValue('opacity'),
+                    opPrio: el.style.getPropertyPriority('opacity'),
+                  });
+                  el.style.setProperty('visibility', 'hidden', 'important');
+                  el.style.setProperty('opacity', '0', 'important');
+                };
+
+                const deepElements = (x: number, y: number): Element[] => {
+                  const res: Element[] = [];
+                  const seen = new Set<Element>();
+                  const visit = (els: Element[], d: number) => {
+                    if (d > 10) return;
+                    for (const el of els) {
+                      if (seen.has(el)) continue;
+                      seen.add(el);
+                      res.push(el);
+                      if (el.shadowRoot) visit(el.shadowRoot.elementsFromPoint(x, y), d + 1);
+                    }
+                  };
+                  visit(document.elementsFromPoint(x, y), 0);
+                  return res;
+                };
+
+                for (const pt of pts) {
+                  const stack = deepElements(pt.x, pt.y);
+                  if (scrollEl) {
+                    for (const el of stack) {
+                      if (el === scrollEl) break;
+                      if (el === document.body || el === document.documentElement) continue;
+                      if (!contains(scrollEl, el) && !contains(el, scrollEl)) {
+                        let start: Element | null = el;
+                        while (start && !(start instanceof HTMLElement)) start = getParent(start);
+                        if (!start || start === document.body || start === document.documentElement) continue;
+                        let rootEl: HTMLElement = start;
+                        let cur = getParent(rootEl);
+                        while (cur && cur !== document.body && cur !== document.documentElement) {
+                          if (cur === scrollEl || contains(cur, scrollEl)) break;
+                          if (cur instanceof HTMLElement) {
+                            const cr = cur.getBoundingClientRect();
+                            const pos = window.getComputedStyle(cur).position;
+                            if (cr.height < portH * 0.72 || ((pos === 'fixed' || pos === 'sticky' || pos === 'absolute') && cr.height < portH * 0.85)) {
+                              rootEl = cur;
+                            } else {
+                              break;
+                            }
+                          }
+                          cur = getParent(cur);
+                        }
+                        const rr = rootEl.getBoundingClientRect();
+                        if (rr.height < portH * 0.85 && (shouldIncludeTop || !isTopBand(rr))) hideEl(rootEl);
+                      } else if (contains(scrollEl, el)) {
+                        let cur: Element | null = el;
+                        while (cur && cur !== scrollEl) {
+                          if (cur instanceof HTMLElement) {
+                            const pos = window.getComputedStyle(cur).position;
+                            if (pos === 'fixed' || pos === 'sticky') {
+                              const cr = cur.getBoundingClientRect();
+                              if (cr.height < portH * 0.72 && (shouldIncludeTop || !isTopBand(cr))) hideEl(cur);
+                            }
+                          }
+                          cur = getParent(cur);
+                        }
+                      }
+                    }
+                  } else {
+                    for (const el of stack) {
+                      if (el === document.body || el === document.documentElement) continue;
+                      let cur: Element | null = el;
+                      while (cur && cur !== document.body && cur !== document.documentElement) {
+                        if (cur instanceof HTMLElement) {
+                          const pos = window.getComputedStyle(cur).position;
+                          if (pos === 'fixed' || pos === 'sticky') {
+                            const cr = cur.getBoundingClientRect();
+                            if (cr.height < window.innerHeight * 0.78 && (shouldIncludeTop || !isTopBand(cr))) hideEl(cur);
+                          }
+                        }
+                        cur = getParent(cur);
+                      }
+                    }
+                  }
+                }
+
+                if (scrollEl) {
+                  let cur: Element | null = scrollEl;
+                  for (let lvl = 0; lvl < 6 && cur; lvl++) {
+                    const parent = getParent(cur);
+                    if (!parent || parent === document.body || parent === document.documentElement) break;
+                    for (let j = 0; j < parent.children.length; j++) {
+                      const sib = parent.children[j];
+                      if (sib === cur || !(sib instanceof HTMLElement) || hidden.has(sib) || contains(sib, scrollEl)) continue;
+                      const cs = window.getComputedStyle(sib);
+                      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                      const sr = sib.getBoundingClientRect();
+                      if (!overlaps(sr, 16, 12)) continue;
+                      if (sr.height < portH * 0.75) {
+                        if (shouldIncludeTop || !isTopBand(sr)) hideEl(sib);
+                      } else {
+                        const inspectChildren = (c: HTMLElement, d: number) => {
+                          if (d > 2) return;
+                          for (let k = 0; k < c.children.length; k++) {
+                            const ch = c.children[k];
+                            if (!(ch instanceof HTMLElement) || hidden.has(ch)) continue;
+                            const ccs = window.getComputedStyle(ch);
+                            if (ccs.display === 'none' || ccs.visibility === 'hidden') continue;
+                            const cr = ch.getBoundingClientRect();
+                            if (!overlaps(cr, 16, 12)) continue;
+                            if (cr.height < portH * 0.75) {
+                              if (shouldIncludeTop || !isTopBand(cr)) hideEl(ch);
+                            } else {
+                              inspectChildren(ch, d + 1);
+                            }
+                          }
+                        };
+                        inspectChildren(sib, 1);
+                      }
+                    }
+                    cur = parent;
+                  }
+                }
+
+                if (shouldRunDomScan && document.body) {
+                  const domStack: Element[] = [document.body];
+                  let scanned = 0;
+                  while (domStack.length > 0 && scanned < 8000) {
+                    const node = domStack.pop()!;
+                    scanned++;
+                    const tag = node.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'SVG' || tag === 'NOSCRIPT') continue;
+                    if (node instanceof HTMLElement && !hidden.has(node) && !(scrollEl && (node === scrollEl || contains(node, scrollEl)))) {
+                      const pos = window.getComputedStyle(node).position;
+                      if (pos === 'fixed' || pos === 'sticky') {
+                        const nr = node.getBoundingClientRect();
+                        if (nr.height < window.innerHeight * 0.75 && overlaps(nr, 8, 8) && (shouldIncludeTop || !isTopBand(nr))) {
+                          hideEl(node);
+                        }
+                      }
+                    }
+                    for (let j = node.children.length - 1; j >= 0; j--) domStack.push(node.children[j]);
+                    if (node.shadowRoot) {
+                      for (let j = node.shadowRoot.children.length - 1; j >= 0; j--) domStack.push(node.shadowRoot.children[j]);
+                    }
+                  }
+                }
+              },
+            });
+
+            await sleep(40);
             if (cancelRef.current) return;
 
             const activeTabBeforeCapture = await getActiveTab();
@@ -290,10 +638,21 @@ export function ScreenshotTool({
             const img = await loadImage(dataUrl);
 
             if (!stitchCanvas) {
+              scaleX = img.naturalWidth / Math.max(1, metrics.viewportWidth);
               scaleY = img.naturalHeight / Math.max(1, metrics.viewportHeight);
+              if (metrics.isElement) {
+                cropX = Math.max(0, Math.min(img.naturalWidth - 1, Math.round(metrics.portLeft * scaleX)));
+                cropWidth = Math.max(
+                  1,
+                  Math.min(img.naturalWidth - cropX, Math.round((metrics.portRight - metrics.portLeft) * scaleX)),
+                );
+              } else {
+                cropX = 0;
+                cropWidth = img.naturalWidth;
+              }
               stitchCanvas = document.createElement('canvas');
-              stitchCanvas.width = img.naturalWidth;
-              stitchCanvas.height = Math.round(plan.totalHeight * scaleY);
+              stitchCanvas.width = cropWidth;
+              stitchCanvas.height = Math.max(1, Math.round(plan.totalHeight * scaleY));
               stitchCtx = stitchCanvas.getContext('2d');
               if (!stitchCtx) throw new Error('Canvas 2D context unavailable.');
             }
@@ -301,7 +660,7 @@ export function ScreenshotTool({
             const sy = Math.round(slice.sourceY * scaleY);
             const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(slice.sliceHeight * scaleY)));
             const dy = Math.round(slice.destY * scaleY);
-            stitchCtx!.drawImage(img, 0, sy, img.naturalWidth, sh, 0, dy, img.naturalWidth, sh);
+            stitchCtx!.drawImage(img, cropX, sy, cropWidth, sh, 0, dy, cropWidth, sh);
             setProgress({ current: i + 1, total: plan.slices.length });
           }
 
@@ -331,12 +690,39 @@ export function ScreenshotTool({
                 args: [origX, origY],
                 func: (x: number, y: number) => {
                   document.getElementById('__devside-shot-prep')?.remove();
-                  document.querySelectorAll<HTMLElement>('[data-devside-fixed-hidden]').forEach((el) => {
-                    const prev = el.dataset.devsideFixedHidden;
-                    el.style.visibility = prev === '__empty__' ? '' : (prev ?? '');
-                    delete el.dataset.devsideFixedHidden;
-                  });
-                  window.scrollTo(x, y);
+                  type SavedStyle = { vis: string; visPrio: string; op: string; opPrio: string };
+                  const st = (
+                    window as unknown as {
+                      __devSideShotState?: {
+                        scrollEl: HTMLElement | null;
+                        prevScrollBehavior: string;
+                        hidden: Map<HTMLElement, SavedStyle>;
+                      };
+                    }
+                  ).__devSideShotState;
+                  if (st?.hidden) {
+                    st.hidden.forEach((saved, el) => {
+                      if (!el.isConnected) return;
+                      if (saved.vis) el.style.setProperty('visibility', saved.vis, saved.visPrio);
+                      else el.style.removeProperty('visibility');
+                      if (saved.op) el.style.setProperty('opacity', saved.op, saved.opPrio);
+                      else el.style.removeProperty('opacity');
+                    });
+                    st.hidden.clear();
+                  }
+                  const sc = st?.scrollEl;
+                  if (sc && sc.isConnected) {
+                    sc.removeAttribute('data-devside-scroll-target');
+                    sc.style.scrollBehavior = st?.prevScrollBehavior ?? '';
+                    if (typeof sc.scrollTo === 'function') sc.scrollTo(x, y);
+                    else {
+                      sc.scrollLeft = x;
+                      sc.scrollTop = y;
+                    }
+                  } else {
+                    window.scrollTo(x, y);
+                  }
+                  delete (window as unknown as Record<string, unknown>).__devSideShotState;
                 },
               });
             } catch {
@@ -434,6 +820,43 @@ export function ScreenshotTool({
       else if (mode === 'fullpage') captureFullPageWithPerm(perm);
     }
   }, [externalModeTrigger, onConsumeExternalTrigger, captureVisibleWithPerm, captureFullPageWithPerm]);
+
+  const handleTakeScreenshotOverlay = () => {
+    setError(null);
+    if (!isExtensionContext()) {
+      setError('Take Screenshot overlay requires running inside Chrome, Edge, or Firefox.');
+      return;
+    }
+
+    const permPromise = requestAllUrlsPermissionSync();
+
+    void (async () => {
+      try {
+        const granted = await permPromise;
+        if (!granted) {
+          setError('Site access permission is required to launch the screenshot overlay.');
+          return;
+        }
+        const api = getExtensionApi();
+        const tab = await getActiveTab();
+        if (!api || tab?.id === undefined) {
+          setError('No active tab found.');
+          return;
+        }
+        if (isRestrictedUrl(tab.url)) {
+          setError('Cannot launch screenshot overlay on restricted browser pages.');
+          return;
+        }
+        await api.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['take-screenshot.js'],
+        });
+        onToast('Take Screenshot overlay active on page', 'info');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to launch Take Screenshot overlay.');
+      }
+    })();
+  };
 
   const handleVisibleClick = () => {
     if (!isExtensionContext()) {
@@ -582,7 +1005,18 @@ export function ScreenshotTool({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Capture Mode Buttons (Firefox Take Screenshot style) */}
+      {/* Primary Firefox-Style Full-Page / Selection Overlay Launcher */}
+      <button
+        type="button"
+        onClick={handleTakeScreenshotOverlay}
+        disabled={busyMode !== null}
+        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-50"
+      >
+        <Crop className="h-3.5 w-3.5 shrink-0" />
+        <span>Take Screenshot (Page Overlay · Alt+Shift+S)</span>
+      </button>
+
+      {/* Capture Mode Buttons (Side Panel Quick Capture) */}
       <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"

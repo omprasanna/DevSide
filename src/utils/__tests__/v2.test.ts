@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { computeFullPageSlices, clampCropRect, formatBytes } from '../screenshot';
+import {
+  computeFullPageSlices,
+  computeRegionSlices,
+  computeContainerRegionSlices,
+  isTopHeaderBand,
+  rectsOverlapBy,
+  buildOverlaySamplePoints,
+  clampCropRect,
+  formatBytes,
+  applySelectionDrag,
+  dataUrlToBlobBytes,
+} from '../screenshot';
 import { scorePageAudit, formatAuditMarkdown, formatAuditHtml, largestClsSessionWindow, type PageAuditSnapshot } from '../audit';
 import { parseCurlCommand, toCurlCommand, toFetchSnippet } from '../curl';
 import {
@@ -43,6 +54,245 @@ describe('Screenshot math utilities', () => {
     );
     expect(rect).toEqual({ x: 200, y: 100, width: 600, height: 400 });
     expect(formatBytes(1536)).toBe('1.5 KB');
+  });
+
+  it('moves and resizes selection rects within viewport bounds and minimum size', () => {
+    const origin = { x: 100, y: 100, width: 200, height: 150 };
+    const bounds = { width: 800, height: 600 };
+
+    expect(applySelectionDrag(origin, 'move', -200, 500, bounds)).toEqual({
+      x: 0,
+      y: 450,
+      width: 200,
+      height: 150,
+    });
+    expect(applySelectionDrag(origin, 'nw', -30, 20, bounds)).toEqual({
+      x: 70,
+      y: 120,
+      width: 230,
+      height: 130,
+    });
+    expect(applySelectionDrag(origin, 'se', 50, -200, bounds)).toEqual({
+      x: 100,
+      y: 100,
+      width: 250,
+      height: 8,
+    });
+    expect(applySelectionDrag(origin, 'n', 0, 200, bounds)).toEqual({
+      x: 100,
+      y: 242,
+      width: 200,
+      height: 8,
+    });
+    expect(applySelectionDrag(origin, 'e', 700, 0, bounds)).toEqual({
+      x: 100,
+      y: 100,
+      width: 700,
+      height: 150,
+    });
+    expect(applySelectionDrag(origin, 'w', 300, 0, bounds)).toEqual({
+      x: 292,
+      y: 100,
+      width: 8,
+      height: 150,
+    });
+    expect(applySelectionDrag(origin, 's', 0, 500, bounds)).toEqual({
+      x: 100,
+      y: 100,
+      width: 200,
+      height: 500,
+    });
+    expect(applySelectionDrag(origin, 'ne', 20, -40, bounds)).toEqual({
+      x: 100,
+      y: 60,
+      width: 220,
+      height: 190,
+    });
+    expect(applySelectionDrag(origin, 'sw', -20, 40, bounds)).toEqual({
+      x: 80,
+      y: 100,
+      width: 220,
+      height: 190,
+    });
+  });
+
+  it('decodes base64 image data URLs into bytes and rejects invalid ones', () => {
+    const decoded = dataUrlToBlobBytes('data:image/png;base64,SGVsbG8=');
+    expect(decoded.mime).toBe('image/png');
+    expect(Array.from(decoded.bytes)).toEqual([72, 101, 108, 108, 111]);
+    expect(() => dataUrlToBlobBytes('https://example.com/a.png')).toThrow();
+    expect(() => dataUrlToBlobBytes('data:text/plain,hello')).toThrow();
+  });
+
+  it('computes single and multi-viewport region slices cleanly', () => {
+    const mid = computeRegionSlices(400, 300, 800, 3000);
+    expect(mid).toEqual({
+      truncated: false,
+      totalHeight: 300,
+      slices: [{ scrollY: 400, destY: 0, sourceY: 0, sliceHeight: 300 }],
+    });
+
+    const bottom = computeRegionSlices(2500, 400, 800, 3000);
+    expect(bottom).toEqual({
+      truncated: false,
+      totalHeight: 400,
+      slices: [{ scrollY: 2200, destY: 0, sourceY: 300, sliceHeight: 400 }],
+    });
+
+    const multi = computeRegionSlices(500, 2200, 800, 3000);
+    expect(multi.truncated).toBe(false);
+    expect(multi.totalHeight).toBe(2200);
+    expect(multi.slices).toEqual([
+      { scrollY: 500, destY: 0, sourceY: 0, sliceHeight: 800 },
+      { scrollY: 1300, destY: 800, sourceY: 0, sliceHeight: 800 },
+      { scrollY: 2100, destY: 1600, sourceY: 0, sliceHeight: 600 },
+    ]);
+
+    const capped = computeRegionSlices(100, 5000, 800, 6000, 1500);
+    expect(capped.truncated).toBe(true);
+    expect(capped.totalHeight).toBe(1500);
+    expect(capped.slices.reduce((sum, s) => sum + s.sliceHeight, 0)).toBe(1500);
+  });
+
+  it('computes container region slices for root window and inner SPA scrollers', () => {
+    // 1. Root window equivalent
+    const rootPlan = computeContainerRegionSlices({
+      regionY: 500,
+      regionHeight: 2200,
+      viewportHeight: 800,
+      portTop: 0,
+      portBottom: 800,
+      maxScrollY: 2200,
+    });
+    expect(rootPlan).toEqual(computeRegionSlices(500, 2200, 800, 3000));
+
+    // 2. SPA inner scroll container mid-scroll manual selection
+    const spaRegion = computeContainerRegionSlices({
+      regionY: 500,
+      regionHeight: 1600,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    expect(spaRegion.truncated).toBe(false);
+    expect(spaRegion.totalHeight).toBe(1600);
+    expect(spaRegion.slices).toEqual([
+      { scrollY: 436, destY: 0, sourceY: 64, sliceHeight: 700 },
+      { scrollY: 1136, destY: 700, sourceY: 64, sliceHeight: 700 },
+      { scrollY: 1836, destY: 1400, sourceY: 64, sliceHeight: 200 },
+    ]);
+
+    // 3. SPA full-page capture from top header to bottom footer
+    const spaFull = computeContainerRegionSlices({
+      regionY: 0,
+      regionHeight: 3880,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    expect(spaFull.truncated).toBe(false);
+    expect(spaFull.totalHeight).toBe(3880);
+    expect(spaFull.slices[0]).toEqual({ scrollY: 0, destY: 0, sourceY: 0, sliceHeight: 764 });
+    expect(spaFull.slices[1]).toEqual({ scrollY: 700, destY: 764, sourceY: 64, sliceHeight: 700 });
+    expect(spaFull.slices[spaFull.slices.length - 1]).toEqual({
+      scrollY: 3000,
+      destY: 3564,
+      sourceY: 564,
+      sliceHeight: 316,
+    });
+    expect(spaFull.slices.reduce((sum, s) => sum + s.sliceHeight, 0)).toBe(3880);
+
+    // 4. Non-scrolling container and maxHeight truncation
+    const noScroll = computeContainerRegionSlices({
+      regionY: 100,
+      regionHeight: 400,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 0,
+    });
+    expect(noScroll.slices).toEqual([{ scrollY: 0, destY: 0, sourceY: 100, sliceHeight: 400 }]);
+
+    const capped = computeContainerRegionSlices({
+      regionY: 64,
+      regionHeight: 4000,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 5000,
+      maxHeight: 1500,
+    });
+    expect(capped.truncated).toBe(true);
+    expect(capped.totalHeight).toBe(1500);
+    expect(capped.slices.reduce((sum, s) => sum + s.sliceHeight, 0)).toBe(1500);
+  });
+
+  it('supports content-relative container slices for inner-scroller captures', () => {
+    // Content coordinate 0 maps to the container's viewport top (portTop = 64).
+    const contentFull = computeContainerRegionSlices({
+      regionY: 0,
+      regionHeight: 3700,
+      contentRelative: true,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    const anchoredFull = computeContainerRegionSlices({
+      regionY: 64,
+      regionHeight: 3700,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    expect(contentFull).toEqual(anchoredFull);
+    expect(contentFull.slices[0]).toEqual({ scrollY: 0, destY: 0, sourceY: 64, sliceHeight: 700 });
+    expect(contentFull.slices.reduce((sum, s) => sum + s.sliceHeight, 0)).toBe(3700);
+
+    // A content-relative region start (500) is equivalent to the page-anchored
+    // start (500 + portTop) used by the viewport-coordinate API.
+    const contentRegion = computeContainerRegionSlices({
+      regionY: 500,
+      regionHeight: 1600,
+      contentRelative: true,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    const anchoredRegion = computeContainerRegionSlices({
+      regionY: 564,
+      regionHeight: 1600,
+      viewportHeight: 880,
+      portTop: 64,
+      portBottom: 764,
+      maxScrollY: 3000,
+    });
+    expect(contentRegion).toEqual(anchoredRegion);
+  });
+
+  it('classifies top header bands, box overlaps, and overlay sample points', () => {
+    expect(isTopHeaderBand({ top: 0, bottom: 64 }, 0, 880)).toBe(true);
+    expect(isTopHeaderBand({ top: 720, bottom: 860 }, 0, 880)).toBe(false);
+    expect(isTopHeaderBand({ top: 10, bottom: 400 }, 0, 880)).toBe(false);
+
+    const port = { left: 260, top: 64, right: 1280, bottom: 880 };
+    expect(rectsOverlapBy({ left: 300, top: 740, right: 1000, bottom: 870 }, port)).toBe(true);
+    expect(rectsOverlapBy({ left: 0, top: 0, right: 250, bottom: 880 }, port)).toBe(false);
+    expect(rectsOverlapBy({ left: 260, top: 0, right: 400, bottom: 68 }, port, 16, 12)).toBe(false);
+
+    const pts = buildOverlaySamplePoints(260, 64, 1280, 880);
+    expect(pts.length).toBeGreaterThanOrEqual(70);
+    for (const p of pts) {
+      expect(p.x).toBeGreaterThanOrEqual(262);
+      expect(p.x).toBeLessThanOrEqual(1278);
+      expect(p.y).toBeGreaterThanOrEqual(66);
+      expect(p.y).toBeLessThanOrEqual(878);
+    }
+    expect(buildOverlaySamplePoints(100, 100, 102, 200)).toEqual([]);
   });
 });
 

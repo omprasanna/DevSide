@@ -20,6 +20,7 @@ interface CommandPaletteProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onTriggerInspect: () => void;
+  onTriggerTakeScreenshot: () => void;
   onTriggerVisibleShot: () => void;
   onTriggerFullPageShot: () => void;
   onTriggerAudit: () => void;
@@ -43,6 +44,7 @@ export function CommandPalette({
   theme,
   onToggleTheme,
   onTriggerInspect,
+  onTriggerTakeScreenshot,
   onTriggerVisibleShot,
   onTriggerFullPageShot,
   onTriggerAudit,
@@ -65,6 +67,14 @@ export function CommandPalette({
     }));
 
     return [
+      {
+        id: 'action-takescreenshot',
+        label: 'Take Screenshot (Page Overlay)',
+        hint: 'Alt+Shift+S',
+        keywords: 'take screenshot firefox overlay full page visible region crop copy download',
+        icon: 'shot-full',
+        run: onTriggerTakeScreenshot,
+      },
       {
         id: 'action-fullshot',
         label: 'Capture Full-Page Screenshot',
@@ -119,6 +129,7 @@ export function CommandPalette({
     onSelectTool,
     onToggleTheme,
     onTriggerInspect,
+    onTriggerTakeScreenshot,
     onTriggerVisibleShot,
     onTriggerFullPageShot,
     onTriggerAudit,
