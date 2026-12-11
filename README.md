@@ -9,7 +9,7 @@ A fast, **local-first, zero-telemetry** cross-browser Manifest V3 developer work
 | Browser | Channel | Status | Link |
 |---|---|---|---|
 | **Microsoft Edge** | Edge Add-ons Store | Live | [Install from Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/devside-%E2%80%94-sidepanel-dev-/kmklngcehanokcjgenmalidebmapkhfa) |
-| **Mozilla Firefox** | Firefox Add-ons (AMO) | In Review | [View on Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/devside-side-panel-dev-workben/) *(in review)* |
+| **Mozilla Firefox** | Firefox Add-ons (AMO) |  | [View on Firefox Add-ons](https://addons.mozilla.org/addon/devside-side-panel-dev/) |
 | **Chrome / Brave / Arc / Vivaldi** | GitHub Releases (`.zip`) | Live | [Download Latest Release](https://github.com/omprasanna/devside/releases/latest) |
 
 ### 1. Microsoft Edge (Recommended — 1-Click Install)
@@ -26,8 +26,8 @@ A fast, **local-first, zero-telemetry** cross-browser Manifest V3 developer work
 6. Pin and click the **DevSide** toolbar icon to open the Side Panel.
 
 ### 3. Mozilla Firefox
-- **Store Install *(In Review)*:** Once AMO approval completes, install in 1 click from [Firefox Add-ons (AMO)](https://addons.mozilla.org/en-US/firefox/addon/devside-side-panel-dev-workben/).
-- **Try Now (While in Review):**
+- **Store Install :** Once AMO approval completes, install in 1 click from [Firefox Add-ons (AMO)](https://addons.mozilla.org/addon/devside-side-panel-dev/).
+- **Try Now (While ):**
   1. Download **`devside-firefox-v*.zip`** from [GitHub Releases](https://github.com/omprasanna/devside/releases/latest) and extract it.
   2. Open `about:debugging#/runtime/this-firefox` in Firefox.
   3. Click **Load Temporary Add-on…** and select `manifest.json` inside the extracted folder.
