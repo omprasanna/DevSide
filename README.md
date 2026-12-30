@@ -1,4 +1,4 @@
-# DevSide — Side-Panel Dev Workbench (v2.5.0)
+# DevSide — Side-Panel Dev Workbench (v2.5)
 
 A fast, **local-first, zero-telemetry** cross-browser Manifest V3 developer workbench built for **Microsoft Edge, Firefox, and Chrome/Brave/Arc** that lives right inside your browser's native Side Panel / Sidebar.
 
